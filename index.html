@@ -3347,14 +3347,45 @@ function vistaTaller(){
   const q = A.q.toLowerCase();
   const todos = A.mantenimientos.slice().sort((a, b) =>
     String(b.fechaIngreso || "").localeCompare(String(a.fechaIngreso || "")));
-  const chips = '<div class="chips">' + ["En taller", ...EST_TALLER, "Todos"].map(e =>
+  const chips = '<div class="chips">' + ["En taller", ...EST_TALLER, "Todos", "Por empresa"].map(e =>
     '<button class="chip ' + (A.filtro === e ? "on" : "") + '" data-sit="' + esc(e) + '">' + e + '</button>').join("") + '</div>';
   const f = A.filtro === "Todas" ? "En taller" : A.filtro;
+
+  /* Reparaciones agrupadas por empresa: cuántas tiene cada una, cuántas
+     siguen en el taller y desde cuándo. */
+  if(f === "Por empresa"){
+    const porC = {};
+    for(const m of todos){
+      const nombre = (m.cliente || "").trim() || "Sin empresa";
+      const k = sinTildes(nombre);
+      const x = porC[k] = porC[k] || { nombre: nombre, total: 0, dentro: 0, ultima: "", lotes: {} };
+      x.total++;
+      if(enTaller(m)) x.dentro++;
+      if(String(m.fechaIngreso || "") > x.ultima) x.ultima = m.fechaIngreso;
+      if(m.lote) x.lotes[m.lote] = true;
+    }
+    const filas = Object.values(porC)
+      .filter(x => !q || sinTildes(x.nombre).includes(sinTildes(q)))
+      .sort((a, b) => b.dentro - a.dentro || b.total - a.total);
+    if(!filas.length) return chips + '<p class="mini">Sin reparaciones.</p>';
+    return chips + '<div class="lista">' + filas.map(x =>
+      '<button class="fila" data-tallercli="' + esc(x.nombre) + '"><div class="t">' +
+      '<b>' + esc(x.nombre) + '</b>' +
+      '<span>' + nf.format(x.total) + (x.total === 1 ? " reparación" : " reparaciones") +
+        (Object.keys(x.lotes).length ? " · " + Object.keys(x.lotes).length +
+          (Object.keys(x.lotes).length === 1 ? " lote" : " lotes") : "") + '</span>' +
+      '<span>Última entrada: ' + fechaCorta(x.ultima) + '</span></div>' +
+      (x.dentro
+        ? '<span class="pt pt-rev">' + x.dentro + ' en taller</span>'
+        : '<span class="pt pt-disp">al día</span>') + '</button>').join("") + '</div>';
+  }
+
   let ms = todos.filter(m => {
     if(f === "En taller" && !enTaller(m)) return false;
     if(f !== "En taller" && f !== "Todos" && m.estado !== f) return false;
     if(!q) return true;
-    return [m.serie, m.codigo, m.motivo, m.tecnico, m.diagnostico].filter(Boolean).join(" ").toLowerCase().includes(q);
+    return [m.serie, m.codigo, m.motivo, m.tecnico, m.diagnostico, m.cliente]
+      .filter(Boolean).join(" ").toLowerCase().includes(q);
   });
 
   const abiertos = todos.filter(enTaller).length;
@@ -3382,6 +3413,8 @@ function vistaTaller(){
       '<span>' + (mod ? esc(mod.nombre || mod.modelo || m.codigo) : esc(m.codigo || "Sin modelo")) +
         (!m.unidadId ? " · externo" : "") + (m.cliente ? " · " + esc(m.cliente) : "") +
         (m.motivo ? " · " + esc(m.motivo) : "") + '</span>' +
+      (m.lote ? '<span class="mini">Parte de un lote de ' +
+        A.mantenimientos.filter(x => x.lote === m.lote).length + ' equipos</span>' : "") +
       '<span>' + (m.fechaIngreso ? "ingresó " + fechaCorta(m.fechaIngreso) : "") +
         (d !== null ? " · " + d + (d === 1 ? " día" : " días") + (enTaller(m) ? " en taller" : "") : "") +
         (m.tecnico ? " · " + esc(m.tecnico) : "") + '</span></div>' +
@@ -3391,8 +3424,24 @@ function vistaTaller(){
 
 /* --- ingreso al taller --- */
 function modalNuevoTaller(serie){
-  ctx = { tipo: "nuevo-taller", fotos: [], serie: serie || "",
+  ctx = { tipo: "nuevo-taller", fotos: [], serie: serie || "", series: [],
           motivo: "", ingreso: hoy(), tecnico: "", notas: "", codigo: "", cliente: "" };
+  pintarNuevoTaller();
+}
+
+/* Varias reparaciones de una misma empresa se ingresan juntas: comparten
+   cliente, motivo, fecha y técnico, y quedan unidas por un número de lote
+   para poder verlas y cerrarlas como un conjunto. */
+function agregarSerieTaller(){
+  leerNuevoTaller();
+  const s = (ctx.serie || "").trim();
+  if(!s) return avisar("Escribe una serie");
+  if(ctx.series.some(x => x.toLowerCase() === s.toLowerCase()))
+    return avisar("Esa serie ya está en la lista");
+  if(A.mantenimientos.some(m => enTaller(m) && (m.serie || "").toLowerCase() === s.toLowerCase()))
+    return avisar(s + " ya está en el taller");
+  ctx.series.push(s);
+  ctx.serie = "";
   pintarNuevoTaller();
 }
 
@@ -3419,8 +3468,31 @@ function pintarNuevoTaller(){
             '<label class="f"><span>Cliente o dueño</span><input class="inp" id="t-cliente" value="' +
             esc(ctx.cliente || "") + '" placeholder="De quién es el equipo"></label></div>')
       : '<p class="mini" style="margin:0">Escribe la serie y pulsa Buscar. Si no está en el inventario, igual puedes atenderla.</p>') +
-    '<button class="btn btn-linea btn-w" data-accion="buscar-serie-taller">Buscar equipo</button>' +
+    '<div class="f2">' +
+      '<button class="btn btn-linea btn-w" data-accion="buscar-serie-taller">Buscar equipo</button>' +
+      '<button class="btn btn-linea btn-w" data-accion="sumar-serie-taller">Sumar a la lista</button>' +
+    '</div>' +
 
+    (ctx.series.length
+      ? '<div class="sec">Equipos de este ingreso · ' + ctx.series.length + '</div>' +
+        '<div class="lista">' + ctx.series.map((s, i) => {
+          const uu = A.unidades.find(x => x.serie.toLowerCase() === s.toLowerCase());
+          const mm = uu ? modelo(uu.codigo) : null;
+          return '<div class="fila"><div class="t"><b>' + esc(s) + '</b><span>' +
+            (uu ? esc(mm ? (mm.nombre || mm.modelo || uu.codigo) : uu.codigo) +
+                  (uu.cliente ? " · " + esc(uu.cliente) : "")
+                : "equipo externo") + '</span></div>' +
+            '<button class="btn btn-suave btn-sm" data-quitarserietaller="' + (i + 1) + '">Quitar</button></div>';
+        }).join("") + '</div>' +
+        '<p class="mini" style="margin:0">Todos entran con el mismo motivo, fecha y técnico, y ' +
+        'quedan agrupados como un lote.</p>'
+      : "") +
+
+    '<label class="f"><span>Empresa o cliente</span><input class="inp" id="t-cliente2" list="clientesTaller" value="' +
+      esc(ctx.cliente || "") + '" placeholder="A quién pertenecen los equipos"></label>' +
+    '<datalist id="clientesTaller">' +
+      [...new Set([...A.unidades.map(x => x.cliente), ...A.mantenimientos.map(x => x.cliente)]
+        .filter(Boolean))].sort().map(c => '<option value="' + esc(c) + '">').join("") + '</datalist>' +
     '<label class="f"><span>Motivo del ingreso</span><input class="inp" id="t-motivo" value="' + esc(ctx.motivo || "") +
       '" placeholder="No lee huella, pantalla rota, no enciende"></label>' +
     '<div class="f2"><label class="f"><span>Fecha de ingreso</span><input class="inp" id="t-ingreso" type="date" value="' +
@@ -3433,8 +3505,12 @@ function pintarNuevoTaller(){
     '<div><span style="display:block;font-size:13px;font-weight:700;color:var(--azul);margin-bottom:6px">Fotos del equipo</span>' +
     '<input type="file" accept="image/*" id="file" hidden>' + galeriaTaller() + '</div>' +
 
-    '<button class="btn btn-celeste btn-w" data-accion="guardar-nuevo-taller"' + (ctx.serie ? "" : " disabled") + '>' +
-      (!ctx.serie ? "Primero busca la serie" : (u ? "Ingresar al taller" : "Ingresar equipo externo")) + '</button>',
+    '<button class="btn btn-celeste btn-w" data-accion="guardar-nuevo-taller"' +
+      ((ctx.serie || ctx.series.length) ? "" : " disabled") + '>' +
+      (ctx.series.length
+        ? "Ingresar " + (ctx.series.length + (ctx.serie ? 1 : 0)) + " equipos al taller"
+        : (!ctx.serie ? "Primero busca la serie" : (u ? "Ingresar al taller" : "Ingresar equipo externo"))) +
+      '</button>',
     "Ingresar equipo al taller");
   const s = document.getElementById("t-serie");
   if(s && !ctx.serie) s.focus();
@@ -3456,33 +3532,51 @@ function leerNuevoTaller(){
     const e = document.getElementById("t-" + k);
     if(e) ctx[k] = e.value;
   });
+  /* el campo de empresa que se muestra siempre */
+  const c2 = document.getElementById("t-cliente2");
+  if(c2 && c2.value.trim()) ctx.cliente = c2.value.trim();
+  const s = document.getElementById("t-serie");
+  if(s) ctx.serie = s.value.trim();
 }
 
 async function guardarNuevoTaller(){
   leerNuevoTaller();
   const s = document.getElementById("t-serie");
-  const serie = s ? s.value.trim() : ctx.serie;
-  if(!serie) return avisar("Falta el número de serie");
-  const u = A.unidades.find(x => x.serie.toLowerCase() === serie.toLowerCase());
-  const m = { id: uuid(), unidadId: u ? u.id : "", serie: serie,
-    codigo: u ? u.codigo : (ctx.codigo || ""),
-    cliente: u ? (u.cliente || "") : (ctx.cliente || ""),
-    motivo: ctx.motivo || "", estado: "Ingresado", tecnico: ctx.tecnico || "",
-    diagnostico: "", solucion: "", costo: null,
-    fechaIngreso: ctx.ingreso || hoy(), fechaSalida: "", notas: ctx.notas || "",
-    fotos: ctx.fotos.map(f => f.id) };
-  for(const f of ctx.fotos) await guardarFoto(f.id, f.data);
-  A.mantenimientos.unshift(m);
-  await persistir("mantenimientos", m);
+  const suelta = s ? s.value.trim() : (ctx.serie || "");
+  const series = ctx.series.slice();
+  if(suelta && !series.some(x => x.toLowerCase() === suelta.toLowerCase())) series.push(suelta);
+  if(!series.length) return avisar("Falta el número de serie");
 
-  if(u){
-    u.situacion = "En revisión";                   // sale del stock disponible
-    await persistir("unidades", u);
+  /* varias reparaciones de la misma entrada comparten lote */
+  const lote = series.length > 1 ? uuid() : "";
+  for(const f of ctx.fotos) await guardarFoto(f.id, f.data);
+
+  const nuevos = [], unidades = [];
+  for(const serie of series){
+    const u = A.unidades.find(x => x.serie.toLowerCase() === serie.toLowerCase());
+    const m = { id: uuid(), unidadId: u ? u.id : "", serie: serie, lote: lote,
+      codigo: u ? u.codigo : (ctx.codigo || ""),
+      cliente: (ctx.cliente || "").trim() || (u ? (u.cliente || "") : ""),
+      motivo: ctx.motivo || "", estado: "Ingresado", tecnico: ctx.tecnico || "",
+      diagnostico: "", solucion: "", costo: null,
+      fechaIngreso: ctx.ingreso || hoy(), fechaSalida: "", notas: ctx.notas || "",
+      /* las fotos del ingreso acompañan a la primera, para no duplicarlas */
+      fotos: nuevos.length ? [] : ctx.fotos.map(f => f.id) };
+    nuevos.push(m);
+    A.mantenimientos.unshift(m);
+    if(u){ u.situacion = "En revisión"; unidades.push(u); }
   }
-  registrar("Ingreso al taller: " + (m.motivo || "sin motivo") + (u ? "" : " (equipo externo)"), serie);
+
+  await persistirLote("mantenimientos", nuevos);
+  if(unidades.length) await persistirLote("unidades", unidades);
+
+  registrar("Ingreso al taller: " + nuevos.length + (nuevos.length === 1 ? " equipo · " : " equipos · ") +
+    (ctx.motivo || "sin motivo") + (ctx.cliente ? " · " + ctx.cliente : ""), series[0]);
   if(REMOTO && !A.sinGuardar) await sincronizar(true);
   cerrarModal(); pintar();
-  avisar(serie + (u ? " ingresó al taller" : " ingresó al taller como equipo externo"));
+  avisar(nuevos.length === 1
+    ? series[0] + " ingresó al taller"
+    : nuevos.length + " equipos ingresaron al taller como un lote");
 }
 
 /* --- ficha de la reparación --- */
@@ -7471,7 +7565,7 @@ async function borrarTodo(){
 
 /* ------------------------------------------------------------------ eventos */
 document.addEventListener("click", async ev => {
-  const t = ev.target.closest("[data-nav],[data-cat],[data-bajos],[data-sit],[data-modelo],[data-unidad],[data-proveedor],[data-accion],[data-abrir],[data-cerrar],[data-velo],[data-foto-idx],[data-quitar-foto],[data-factura],[data-quitar-serie],[data-cot],[data-quitar-linea],[data-cotiza],[data-linea],[data-rep],[data-periodo],[data-panel],[data-col],[data-selfila],[data-vaciarmod],[data-seleq],[data-mant],[data-sitm],[data-usuario],[data-tarea],[data-hecha],[data-persona],[data-zproy],[data-ir],[data-pgrupo],[data-pperiodo],[data-envio],[data-cxserv],[data-cliente],[data-climod],[data-coti],[data-visita],[data-visitacli],[data-nota],[data-quitafoto],[data-limpiafirma]");
+  const t = ev.target.closest("[data-nav],[data-cat],[data-bajos],[data-sit],[data-modelo],[data-unidad],[data-proveedor],[data-accion],[data-abrir],[data-cerrar],[data-velo],[data-foto-idx],[data-quitar-foto],[data-factura],[data-quitar-serie],[data-cot],[data-quitar-linea],[data-cotiza],[data-linea],[data-rep],[data-periodo],[data-panel],[data-col],[data-selfila],[data-vaciarmod],[data-seleq],[data-mant],[data-sitm],[data-usuario],[data-tarea],[data-hecha],[data-persona],[data-zproy],[data-ir],[data-pgrupo],[data-pperiodo],[data-envio],[data-cxserv],[data-cliente],[data-climod],[data-coti],[data-visita],[data-visitacli],[data-nota],[data-quitafoto],[data-limpiafirma],[data-quitarserietaller],[data-lote],[data-tallercli]");
   if(!t) return;
   const d = t.dataset;
 
@@ -7545,6 +7639,17 @@ document.addEventListener("click", async ev => {
     const campo = document.getElementById("q"); if(campo) campo.value = d.visitacli;
     return pintar(); }
   if(d.nota){ leerVisita(); ctx.datos.evaluacion = Number(d.nota); return pintarVisita(); }
+  if(d.tallercli){
+    A.filtro = "Todos"; A.q = d.tallercli === "Sin empresa" ? "" : d.tallercli;
+    const campo = document.getElementById("q");
+    if(campo) campo.value = A.q;
+    return pintar();
+  }
+  if(d.quitarserietaller){
+    leerNuevoTaller();
+    ctx.series.splice(Number(d.quitarserietaller) - 1, 1);
+    return pintarNuevoTaller();
+  }
   if(d.quitafoto){ leerVisita(); ctx.fotos.splice(Number(d.quitafoto) - 1, 1); return pintarVisita(); }
   if(d.limpiafirma){
     leerVisita();
@@ -7776,6 +7881,7 @@ document.addEventListener("click", async ev => {
     ctx.serie = e ? e.value.trim() : "";
     return pintarNuevoTaller();
   }
+  if(a === "sumar-serie-taller") return agregarSerieTaller();
   if(a === "guardar-nuevo-taller") return guardarNuevoTaller();
   if(a === "ver-taller"){
     const doc = docDelTaller();
