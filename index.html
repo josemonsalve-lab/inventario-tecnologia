@@ -664,6 +664,10 @@ async function sincronizar(silencioso){
         A.zoho.modo = c.zoho_modo || "traer";
         A.cxAmbiente = c.cx_ambiente || "prueba";
         A.motivosVisita = (c.visita_motivos || "").split(",").map(x => x.trim()).filter(Boolean);
+        if(c.cmf_apikey && c.cmf_apikey !== A.cmfApiKey){
+          A.cmfApiKey = c.cmf_apikey;
+          await Store.set("cmfApiKey", A.cmfApiKey);
+        }
       }catch(e){}
     }
     if(!A.perfiles.length) A.perfiles = await cargarPerfiles();
@@ -1316,22 +1320,56 @@ async function ufDe(fecha){
   if(ufPorFecha[f] !== undefined) return ufPorFecha[f];
   const guardado = await Store.get("uf-" + f);
   if(guardado){ ufPorFecha[f] = guardado; return guardado; }
-  try{
-    const [a, m, d] = f.split("-");
-    const r = await fetch("https://mindicador.cl/api/uf/" + d + "-" + m + "-" + a, { cache: "force-cache" });
-    if(!r.ok) throw new Error("sin dato");
-    const j = await r.json();
-    const v = Number(j?.serie?.[0]?.valor) || null;
-    /* mindicador devuelve el último valor publicado; si la fecha es feriado
-       o fin de semana, ese es justamente el que corresponde */
-    if(v && v > 10000 && v < 300000){
-      ufPorFecha[f] = v;
-      await Store.set("uf-" + f, v);
-      return v;
-    }
-  }catch(e){ /* se resuelve más abajo */ }
+
+  const [a, m, d] = f.split("-");
+  const intentos = [];
+  /* La CMF entrega el valor de un día exacto; mindicador queda de respaldo. */
+  if(cmfClave()) intentos.push({
+    url: "https://api.cmfchile.cl/api-sbifv3/recursos_api/uf/" + a + "/" + m + "/dias/" + d +
+      "?apikey=" + encodeURIComponent(cmfClave()) + "&formato=json",
+    leer: j => numeroCMF(j?.UFs?.[0]?.Valor)
+  });
+  intentos.push({
+    url: "https://mindicador.cl/api/uf/" + d + "-" + m + "-" + a,
+    leer: j => Number(j?.serie?.[0]?.valor) || 0
+  });
+
+  for(const i of intentos){
+    try{
+      const r = await fetch(i.url, { cache: "force-cache" });
+      if(!r.ok) continue;
+      const v = i.leer(await r.json());
+      if(v && v > 10000 && v < 300000){
+        ufPorFecha[f] = v;
+        await Store.set("uf-" + f, v);
+        return v;
+      }
+    }catch(e){ /* se prueba la siguiente fuente */ }
+  }
   ufPorFecha[f] = null;
   return null;
+}
+
+/* Guarda la clave de la CMF y comprueba que entregue el valor de hoy. */
+async function probarUF(boton){
+  const clave = (val("a-cmf") || "").trim();
+  return conEspera(boton, "Consultando…", async () => {
+    A.cmfApiKey = clave;
+    await Store.set("cmfApiKey", clave);
+    if(REMOTO){
+      try{
+        await API.req("POST", "integraciones?on_conflict=clave",
+          [{ clave: "cmf_apikey", valor: clave }], "resolution=merge-duplicates,return=minimal");
+      }catch(e){ /* queda al menos en este dispositivo */ }
+    }
+    const antes = A.uf;
+    await actualizarUF(true);
+    pintar();
+    avisar(A.ufFuente === "CMF Chile"
+      ? "UF de la CMF: " + clpUF(A.uf) + " al " + fechaCorta(A.ufFecha)
+      : (clave ? "La CMF no respondió; se usó " + (A.ufFuente || "el respaldo") +
+          ": " + clpUF(A.uf) : "Sin clave: se usa mindicador.cl · " + clpUF(A.uf)));
+  });
 }
 
 async function convertirCostosTaller(boton){
@@ -1419,6 +1457,14 @@ function vistaAjustes(){
         'quedan reservados al super administrador. Tu perfil es ' + esc(nombreRol(A.rol).toLowerCase()) + '.</p>') +
     (REMOTO ? '<div class="sec">Envíos</div>' +
       '<button class="btn btn-linea btn-w" data-accion="cx-ajustes">Configurar Chilexpress</button>' +
+      '<div class="sec">Valor de la UF</div>' +
+      '<label class="f"><span>Clave de la API de la CMF</span>' +
+      '<input class="inp" id="a-cmf" value="' + esc(A.cmfApiKey || "") +
+      '" placeholder="Sin clave se usa mindicador.cl"></label>' +
+      '<p class="mini" style="margin:0 0 10px">Con la clave de la Comisión para el Mercado Financiero, ' +
+      'la UF se toma de la fuente oficial y se puede consultar la de cualquier fecha. Si falla, ' +
+      'la app usa mindicador.cl igual que antes.</p>' +
+      '<button class="btn btn-linea btn-w" data-accion="probar-uf">Probar y guardar</button>' +
       '<div class="sec">Zoho Projects</div>' +
       '<button class="btn btn-linea btn-w" data-accion="zoho">Sincronizar tareas con Zoho</button>' : "") +
     '<div class="sec">Conexión</div>' +
@@ -1453,19 +1499,39 @@ const UF_DEF = TARIFAS.uf, F_SEGURO = TARIFAS.seguro, IVA = TARIFAS.iva;
 
 /* El valor de la UF se toma del día desde mindicador.cl, que publica el dato
    oficial del Banco Central. No se escribe a mano. */
-const FUENTES_UF = [
-  { nombre: "mindicador.cl", url: "https://mindicador.cl/api/uf", leer: t => {
+/* La CMF publica el valor oficial y además permite pedir cualquier fecha.
+   mindicador.cl queda de respaldo por si la CMF no responde. */
+const cmfClave = () => (A.cmfApiKey || "").trim();
+
+/* La CMF entrega los montos a la chilena: 41.199,85 */
+const numeroCMF = t => Number(String(t || "").replace(/\./g, "").replace(",", ".")) || 0;
+
+function fuentesUF(){
+  const fs = [];
+  if(cmfClave()) fs.push({
+    nombre: "CMF Chile",
+    url: "https://api.cmfchile.cl/api-sbifv3/recursos_api/uf?apikey=" +
+      encodeURIComponent(cmfClave()) + "&formato=json",
+    leer: t => {
+      const j = JSON.parse(t);
+      const u = j && j.UFs && j.UFs[0];
+      if(!u) return null;
+      return { valor: numeroCMF(u.Valor), fecha: String(u.Fecha || "").slice(0, 10) };
+    }
+  });
+  fs.push({ nombre: "mindicador.cl", url: "https://mindicador.cl/api/uf", leer: t => {
       const j = JSON.parse(t);
       if(!j || !j.serie || !j.serie[0]) return null;
       return { valor: Number(j.serie[0].valor), fecha: String(j.serie[0].fecha || "").slice(0, 10) };
-    } }
-];
+    } });
+  return fs;
+}
 
 async function actualizarUF(forzar){
   const c = await Store.get("uf");
   if(c && c.valor){ A.uf = c.valor; A.ufFecha = c.fecha; A.ufDia = c.dia || c.fecha; A.ufFuente = c.fuente; }
   if(!forzar && c && c.dia === hoy()) return A.uf;
-  for(const f of FUENTES_UF){
+  for(const f of fuentesUF()){
     try{
       const r = await fetch(f.url, { cache: "no-store" });
       if(!r.ok) continue;
@@ -1829,7 +1895,7 @@ function vistaCotizador(){
           : (A.ufDia === hoy() && A.ufFuente ? "Valor del " + fechaCorta(A.ufFecha) + " según " + esc(A.ufFuente)
             : A.ufFecha ? '<span style="color:var(--rojo)">Valor del ' + fechaCorta(A.ufFecha) +
                 ", no se pudo consultar hoy</span>"
-            : "Valor de respaldo, sin conexión a mindicador.cl")) + '</span></div>' +
+            : "Valor de respaldo, sin conexión a la fuente oficial")) + '</span></div>' +
         '<button class="btn btn-linea btn-sm" data-accion="' + (vieja ? "uf-hoy" : "refrescar-uf") + '">' +
         (vieja ? "Usar la de hoy" : "Actualizar") + '</button></div>';
     })() +
@@ -7545,6 +7611,7 @@ document.addEventListener("click", async ev => {
     if(!REMOTO) await guardarTodo();
     cerrarModal(); pintar(); return avisar("Proveedor eliminado");
   }
+  if(a === "probar-uf") return probarUF(t);
   if(a === "convertir-costos") return convertirCostosTaller(t);
   if(a === "aplicar-conversion") return aplicarConversion(t);
   if(a === "tarifas") return modalTarifas();
@@ -7989,6 +8056,7 @@ function vigilar(){
   await Store.iniciar();
   A.comunasCX = (await Store.get("comunasCX")) || [];
   A.inactividad = await Store.get("inactividad");
+  A.cmfApiKey = (await Store.get("cmfApiKey")) || "";
   try{
     const guardada = await Store.get("conexion");
     if(conexionValida(guardada)){ CFG = guardada; REMOTO = true; }
