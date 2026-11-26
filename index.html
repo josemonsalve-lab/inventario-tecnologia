@@ -3368,7 +3368,32 @@ function vistaTaller(){
       .filter(x => !q || sinTildes(x.nombre).includes(sinTildes(q)))
       .sort((a, b) => b.dentro - a.dentro || b.total - a.total);
     if(!filas.length) return chips + '<p class="mini">Sin reparaciones.</p>';
-    return chips + '<div class="lista">' + filas.map(x =>
+
+    /* Las reparaciones antiguas pueden no tener empresa. Muchas se pueden
+       deducir del equipo, que sí sabe a qué cliente está entregado. */
+    const huerfanas = todos.filter(m => !(m.cliente || "").trim());
+    const deducibles = huerfanas.filter(m => {
+      const u = A.unidades.find(x => x.id === m.unidadId ||
+        (m.serie && x.serie.toLowerCase() === String(m.serie).toLowerCase()));
+      return u && u.cliente;
+    });
+    const aviso = huerfanas.length
+      ? '<div class="fila" style="display:block;background:var(--ambar-soft)"><div class="t">' +
+        '<b style="color:var(--ambar-texto)">' + huerfanas.length +
+        (huerfanas.length === 1 ? " reparación sin empresa" : " reparaciones sin empresa") + '</b>' +
+        '<span style="color:var(--ambar-texto)">' +
+        (deducibles.length
+          ? deducibles.length + " se pueden completar con el cliente al que está entregado el equipo." +
+            (huerfanas.length > deducibles.length
+              ? " Las otras " + (huerfanas.length - deducibles.length) +
+                " hay que escribirlas a mano en su ficha." : "")
+          : "Ninguna tiene un equipo del inventario del cual deducirla: hay que escribirlas en su ficha.") +
+        '</span></div></div>' +
+        (deducibles.length
+          ? '<button class="btn btn-linea btn-w" style="margin-bottom:12px" data-accion="completar-empresas">' +
+            'Completar ' + deducibles.length + ' desde el equipo</button>' : "")
+      : "";
+    return chips + aviso + '<div class="lista">' + filas.map(x =>
       '<button class="fila" data-tallercli="' + esc(x.nombre) + '"><div class="t">' +
       '<b>' + esc(x.nombre) + '</b>' +
       '<span>' + nf.format(x.total) + (x.total === 1 ? " reparación" : " reparaciones") +
@@ -3420,6 +3445,25 @@ function vistaTaller(){
         (m.tecnico ? " · " + esc(m.tecnico) : "") + '</span></div>' +
       '<span class="pt ' + (CLASE_TALLER[m.estado] || "pt-ent") + '">' + esc(m.estado) + '</span></button>';
   }).join("") + '</div>' + pie;
+}
+
+/* Rellena la empresa de las reparaciones antiguas tomándola del equipo:
+   si está entregado a un cliente, esa es la empresa dueña. */
+async function completarEmpresasTaller(boton){
+  const cambios = [];
+  for(const m of A.mantenimientos){
+    if((m.cliente || "").trim()) continue;
+    const u = A.unidades.find(x => x.id === m.unidadId ||
+      (m.serie && x.serie.toLowerCase() === String(m.serie).toLowerCase()));
+    if(u && u.cliente){ m.cliente = u.cliente; cambios.push(m); }
+  }
+  if(!cambios.length) return avisar("No hay ninguna que se pueda deducir");
+  return conEspera(boton, "Completando…", async () => {
+    await persistirLote("mantenimientos", cambios);
+    registrar("Empresa completada en " + cambios.length + " reparaciones del taller", "");
+    pintar();
+    avisar(cambios.length + " reparaciones quedaron con su empresa");
+  });
 }
 
 /* --- ingreso al taller --- */
@@ -3610,6 +3654,11 @@ function pintarTaller(){
     '<div><span style="display:block;font-size:13px;font-weight:700;color:var(--azul);margin-bottom:6px">Fotos</span>' +
     '<input type="file" accept="image/*" id="file" hidden>' + galeriaTaller() + '</div>' +
 
+    '<label class="f"><span>Empresa o cliente</span><input class="inp" id="t-cliente" list="clientesTaller2" value="' +
+      esc(m.cliente || (u && u.cliente) || "") + '" placeholder="A quién pertenece el equipo"></label>' +
+    '<datalist id="clientesTaller2">' +
+      [...new Set([...A.unidades.map(x => x.cliente), ...A.mantenimientos.map(x => x.cliente)]
+        .filter(Boolean))].sort().map(c => '<option value="' + esc(c) + '">').join("") + '</datalist>' +
     '<label class="f"><span>Motivo del ingreso</span><input class="inp" id="t-motivo" value="' + esc(m.motivo || "") + '"></label>' +
     '<div class="f2"><label class="f"><span>Estado</span><select class="inp" id="t-estado">' +
       opciones(EST_TALLER, m.estado) + '</select></label>' +
@@ -3642,6 +3691,7 @@ function pintarTaller(){
 function leerTaller(){
   const m = A.mantenimientos.find(x => x.id === ctx.id);
   const v = id => { const e = document.getElementById(id); return e ? e.value : null; };
+  if(v("t-cliente") !== null) m.cliente = v("t-cliente").trim();
   if(v("t-motivo") !== null) m.motivo = v("t-motivo");
   if(v("t-estado") !== null) m.estado = v("t-estado");
   if(v("t-tecnico") !== null) m.tecnico = v("t-tecnico");
@@ -7881,6 +7931,7 @@ document.addEventListener("click", async ev => {
     ctx.serie = e ? e.value.trim() : "";
     return pintarNuevoTaller();
   }
+  if(a === "completar-empresas") return completarEmpresasTaller(t);
   if(a === "sumar-serie-taller") return agregarSerieTaller();
   if(a === "guardar-nuevo-taller") return guardarNuevoTaller();
   if(a === "ver-taller"){
