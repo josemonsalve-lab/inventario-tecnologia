@@ -1455,16 +1455,24 @@ function vistaAjustes(){
         '<button class="btn btn-rojo btn-w" data-accion="borrar">Borrar todos los datos</button>'
       : '<p class="mini" style="margin:10px 0 0">Vaciar equipos, deshacer importaciones y borrar datos ' +
         'quedan reservados al super administrador. Tu perfil es ' + esc(nombreRol(A.rol).toLowerCase()) + '.</p>') +
-    (REMOTO ? '<div class="sec">Envíos</div>' +
-      '<button class="btn btn-linea btn-w" data-accion="cx-ajustes">Configurar Chilexpress</button>' +
+    (REMOTO ? (esSuper()
+      ? '<div class="sec">Envíos</div>' +
+        '<button class="btn btn-linea btn-w" data-accion="cx-ajustes">Configurar Chilexpress</button>'
+      : "") +
       '<div class="sec">Valor de la UF</div>' +
-      '<label class="f"><span>Clave de la API de la CMF</span>' +
-      '<input class="inp" id="a-cmf" value="' + esc(A.cmfApiKey || "") +
-      '" placeholder="Sin clave se usa mindicador.cl"></label>' +
-      '<p class="mini" style="margin:0 0 10px">Con la clave de la Comisión para el Mercado Financiero, ' +
-      'la UF se toma de la fuente oficial y se puede consultar la de cualquier fecha. Si falla, ' +
-      'la app usa mindicador.cl igual que antes.</p>' +
-      '<button class="btn btn-linea btn-w" data-accion="probar-uf">Probar y guardar</button>' +
+      '<div class="fila"><div class="t"><b>' + (A.uf ? clpUF(A.uf) : "sin valor") + '</b>' +
+        '<span>' + (A.ufFuente ? "Según " + esc(A.ufFuente) : "Sin fuente") +
+        (A.ufFecha ? " · " + fechaCorta(A.ufFecha) : "") + '</span></div></div>' +
+      (esSuper()
+        ? '<label class="f"><span>Clave de la API de la CMF</span>' +
+          '<input class="inp" id="a-cmf" value="' + esc(A.cmfApiKey || "") +
+          '" placeholder="Sin clave se usa mindicador.cl"></label>' +
+          '<p class="mini" style="margin:0 0 10px">Con la clave de la Comisión para el Mercado ' +
+          'Financiero, la UF se toma de la fuente oficial y se puede consultar la de cualquier ' +
+          'fecha. Si falla, la app usa mindicador.cl igual que antes.</p>' +
+          '<button class="btn btn-linea btn-w" data-accion="probar-uf">Probar y guardar</button>'
+        : '<p class="mini" style="margin:0 0 10px">La fuente de la UF la configura el super ' +
+          'administrador.</p>') +
       '<div class="sec">Zoho Projects</div>' +
       '<button class="btn btn-linea btn-w" data-accion="zoho">Sincronizar tareas con Zoho</button>' : "") +
     '<div class="sec">Conexión</div>' +
@@ -7611,7 +7619,10 @@ document.addEventListener("click", async ev => {
     if(!REMOTO) await guardarTodo();
     cerrarModal(); pintar(); return avisar("Proveedor eliminado");
   }
-  if(a === "probar-uf") return probarUF(t);
+  if(a === "probar-uf"){
+    if(!esSuper()) return avisar("Solo el super administrador configura la fuente de la UF");
+    return probarUF(t);
+  }
   if(a === "convertir-costos") return convertirCostosTaller(t);
   if(a === "aplicar-conversion") return aplicarConversion(t);
   if(a === "tarifas") return modalTarifas();
@@ -7726,8 +7737,14 @@ document.addEventListener("click", async ev => {
     return modalTarea(v.tareaId);
   }
   if(a === "borrar-visita") return borrarVisita();
-  if(a === "cx-ajustes") return modalCX("");
-  if(a === "guardar-cx") return guardarCX();
+  if(a === "cx-ajustes"){
+    if(!esSuper()) return avisar("Solo el super administrador configura Chilexpress");
+    return modalCX("");
+  }
+  if(a === "guardar-cx"){
+    if(!esSuper()) return avisar("Solo el super administrador configura Chilexpress");
+    return guardarCX();
+  }
   if(a === "probar-cx") return probarCX();
   if(a === "buscar-origen") return buscarOrigenCX();
   if(a === "zoho") return modalZoho();
