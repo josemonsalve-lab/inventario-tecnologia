@@ -1304,6 +1304,92 @@ async function guardarTarifas(){
   avisar(cambiados.length + " modelos con tarifa de envío");
 }
 
+/* ------------------------------- costos del taller: de pesos a UF
+   Las reparaciones antiguas se registraron en pesos. Convertirlas con la UF
+   de hoy falsearía los montos viejos, así que cada una se convierte con la
+   UF de su propia fecha, que mindicador.cl publica día a día. */
+const ufPorFecha = {};
+
+async function ufDe(fecha){
+  const f = String(fecha || "").slice(0, 10);
+  if(!f) return null;
+  if(ufPorFecha[f] !== undefined) return ufPorFecha[f];
+  const guardado = await Store.get("uf-" + f);
+  if(guardado){ ufPorFecha[f] = guardado; return guardado; }
+  try{
+    const [a, m, d] = f.split("-");
+    const r = await fetch("https://mindicador.cl/api/uf/" + d + "-" + m + "-" + a, { cache: "force-cache" });
+    if(!r.ok) throw new Error("sin dato");
+    const j = await r.json();
+    const v = Number(j?.serie?.[0]?.valor) || null;
+    /* mindicador devuelve el último valor publicado; si la fecha es feriado
+       o fin de semana, ese es justamente el que corresponde */
+    if(v && v > 10000 && v < 300000){
+      ufPorFecha[f] = v;
+      await Store.set("uf-" + f, v);
+      return v;
+    }
+  }catch(e){ /* se resuelve más abajo */ }
+  ufPorFecha[f] = null;
+  return null;
+}
+
+async function convertirCostosTaller(boton){
+  const candidatos = (A.mantenimientos || []).filter(m => Number(m.costo) >= 1000);
+  if(!candidatos.length)
+    return abrirModal('<p class="mini" style="margin:0">No hay reparaciones con costos en pesos: ' +
+      'todas están en UF o sin costo.</p>' +
+      '<button class="btn btn-suave btn-w" data-cerrar="1">Cerrar</button>', "Costos del taller");
+
+  return conEspera(boton, "Consultando la UF de cada fecha…", async () => {
+    const filas = [];
+    for(const m of candidatos){
+      const f = String(m.fechaIngreso || m.creado || hoy()).slice(0, 10);
+      const uf = await ufDe(f);
+      filas.push({ m: m, fecha: f, uf: uf,
+        enUF: uf ? Math.round((Number(m.costo) / uf) * 100) / 100 : null });
+    }
+    ctx = { tipo: "convertir", filas: filas };
+    pintarConversion();
+  });
+}
+
+function pintarConversion(){
+  const filas = ctx.filas;
+  const listos = filas.filter(x => x.enUF);
+  const sinDato = filas.filter(x => !x.enUF);
+  abrirModal(
+    '<p class="mini" style="margin:0">Cada reparación se convierte con la UF de su fecha de ingreso, ' +
+    'no con la de hoy: así un costo de hace dos años conserva su valor real.</p>' +
+    '<div class="lista">' + filas.slice(0, 60).map(x =>
+      '<div class="fila"><div class="t"><b>' + esc(x.m.serie || "sin serie") + '</b>' +
+      '<span>' + fechaCorta(x.fecha) + ' · UF de ese día: ' +
+      (x.uf ? clpUF(x.uf) : '<b style="color:var(--rojo)">no se pudo obtener</b>') + '</span></div>' +
+      '<div style="text-align:right"><b style="color:var(--azul)">' +
+      (x.enUF ? uf2(x.enUF) + " UF" : "—") + '</b>' +
+      '<span class="mini" style="display:block">' + clp(x.m.costo) + '</span></div></div>').join("") +
+    '</div>' +
+    (filas.length > 60 ? '<p class="mini">y ' + (filas.length - 60) + ' más…</p>' : "") +
+    (sinDato.length ? '<p class="aviso">' + sinDato.length + ' no se pudieron convertir porque ' +
+      'mindicador.cl no entregó la UF de esa fecha. Quedan como están; puedes reintentar más tarde.</p>' : "") +
+    '<button class="btn btn-celeste btn-w" data-accion="aplicar-conversion">Convertir ' +
+      listos.length + (listos.length === 1 ? " reparación" : " reparaciones") + '</button>' +
+    '<button class="btn btn-suave btn-w" data-cerrar="1">Cancelar</button>',
+    "Costos del taller a UF");
+}
+
+async function aplicarConversion(boton){
+  const listos = (ctx.filas || []).filter(x => x.enUF);
+  if(!listos.length) return cerrarModal();
+  return conEspera(boton, "Convirtiendo…", async () => {
+    for(const x of listos) x.m.costo = x.enUF;
+    await persistirLote("mantenimientos", listos.map(x => x.m));
+    registrar("Costos del taller convertidos a UF: " + listos.length + " reparaciones", "");
+    cerrarModal(); pintar();
+    avisar(listos.length + " costos convertidos a UF");
+  });
+}
+
 function vistaAjustes(){
   const t = totales();
   return '<div style="margin-top:16px;display:flex;flex-direction:column;gap:10px">' +
@@ -1313,6 +1399,9 @@ function vistaAjustes(){
     '<button class="btn btn-linea btn-w" data-accion="pedir-catalogo">Cargar catálogo Rex+ (' + CATALOGO_REX.length + ' modelos)</button>' +
     '<button class="btn btn-linea btn-w" data-accion="importar">Importar equipos desde Excel</button>' +
     '<button class="btn btn-linea btn-w" data-accion="exportar">Exportar todo a CSV</button>' +
+    ((A.mantenimientos || []).some(m => Number(m.costo) >= 1000)
+      ? '<button class="btn btn-linea btn-w" data-accion="convertir-costos">' +
+        'Pasar los costos del taller a UF</button>' : "") +
     (sinTarifaPropia().filter(m => !m.tarifaDe).length
       ? '<button class="btn btn-linea btn-w" data-accion="tarifas">Tarifas de envío faltantes (' +
         sinTarifaPropia().filter(m => !m.tarifaDe).length + ')</button>'
@@ -7456,6 +7545,8 @@ document.addEventListener("click", async ev => {
     if(!REMOTO) await guardarTodo();
     cerrarModal(); pintar(); return avisar("Proveedor eliminado");
   }
+  if(a === "convertir-costos") return convertirCostosTaller(t);
+  if(a === "aplicar-conversion") return aplicarConversion(t);
   if(a === "tarifas") return modalTarifas();
   if(a === "guardar-tarifas") return guardarTarifas();
   if(a === "pedir-catalogo"){
