@@ -2062,39 +2062,105 @@ function ultimoDestino(){
 function modalLinea(idx){
   const c = A.cot;
   const l = (idx === null || idx === undefined) ? null : c.lineas[idx];
-  ctx = { tipo: "linea", idx: (l ? idx : null) };
+  ctx = { tipo: "linea", idx: (l ? idx : null),
+    codigo: l ? l.codigo : (modelosVisibles()[0] || {}).codigo || "",
+    cant: l ? l.cant : 1, desc: l ? (l.desc || 0) : 0,
+    destino: l ? l.destino : ultimoDestino(),
+    precioManual: l && l.precioManual != null ? l.precioManual : "",
+    envioManual: l && l.envioManual != null ? l.envioManual : "" };
+  pintarLinea();
+}
+
+/* Lee lo escrito sin perderlo al redibujar. */
+function leerLinea(){
+  const v = id => { const e = document.getElementById(id); return e ? e.value : null; };
+  if(v("l-codigo") !== null) ctx.codigo = v("l-codigo");
+  if(v("l-cant") !== null) ctx.cant = Math.max(1, Number(v("l-cant")) || 1);
+  if(v("l-desc") !== null) ctx.desc = Number(v("l-desc")) || 0;
+  if(v("l-destino") !== null) ctx.destino = v("l-destino");
+  if(v("l-precio") !== null) ctx.precioManual = v("l-precio");
+  if(v("l-envio") !== null) ctx.envioManual = v("l-envio");
+}
+
+function pintarLinea(){
+  const c = A.cot;
+  const l = (ctx.idx === null || ctx.idx === undefined) ? null : c.lineas[ctx.idx];
   abrirModal(
     '<label class="f"><span>Equipo</span><select class="inp" id="l-codigo">' +
       modelosVisibles().map(m => {
         const precio = c.modalidad === "Arriendo" ? m.arriendoUF : m.ventaUF;
-        return '<option value="' + esc(m.codigo) + '"' + (l && l.codigo === m.codigo ? " selected" : "") + '>' +
+        return '<option value="' + esc(m.codigo) + '"' + (ctx.codigo === m.codigo ? " selected" : "") + '>' +
           esc(m.codigo) + " · " + esc(m.nombre || m.modelo || "") +
           (precio ? "" : "  (sin precio)") + (activo(m) ? "" : "  (inactivo)") + '</option>';
       }).join("") + '</select></label>' +
-    '<div class="f2"><label class="f"><span>Cantidad</span><input class="inp" id="l-cant" type="number" min="1" value="' + (l ? l.cant : 1) + '"></label>' +
-    '<label class="f"><span>Descuento %</span><input class="inp" id="l-desc" type="number" min="0" max="100" value="' + (l ? (l.desc || 0) : 0) + '"></label></div>' +
+    '<div class="f2"><label class="f"><span>Cantidad</span><input class="inp" id="l-cant" type="number" min="1" value="' + esc(ctx.cant) + '"></label>' +
+    '<label class="f"><span>Descuento %</span><input class="inp" id="l-desc" type="number" min="0" max="100" value="' + esc(ctx.desc) + '"></label></div>' +
     (function(){
-      const mSel = modelo(l ? l.codigo : "") || null;
+      const mSel = modelo(ctx.codigo) || null;
       const pCat = mSel ? (c.modalidad === "Arriendo" ? mSel.arriendoUF : mSel.ventaUF) : null;
       return '<label class="f"><span>Precio unitario en UF</span>' +
         '<input class="inp" id="l-precio" type="number" step="0.01" min="0" value="' +
-        esc(l && l.precioManual != null ? l.precioManual : "") + '" placeholder="' +
+        esc(ctx.precioManual) + '" placeholder="' +
         (pCat ? "Catálogo: " + uf2(pCat) + " UF" : "Este modelo no tiene precio: escríbelo") + '"></label>' +
         '<p class="mini" style="margin:0">En blanco usa el precio del catálogo.</p>';
     })() +
     '<label class="f"><span>Envío de esta línea (CLP, opcional)</span>' +
       '<input class="inp" id="l-envio" type="number" min="0" value="' +
-      esc(l && l.envioManual != null ? l.envioManual : "") + '" placeholder="Dejar vacío usa la tarifa"></label>' +
+      esc(ctx.envioManual) + '" placeholder="Dejar vacío usa la tarifa"></label>' +
     '<label class="f"><span>Destino de este equipo</span><select class="inp" id="l-destino">' +
       TARIFAS.destinos.map(x => '<option value="' + esc(x) + '"' +
-        ((l ? l.destino : ultimoDestino()) === x ? " selected" : "") + '>' + esc(x) + '</option>').join("") +
+        (ctx.destino === x ? " selected" : "") + '>' + esc(x) + '</option>').join("") +
       '</select></label>' +
     '<p class="mini" style="margin:0">El envío y la instalación de esta línea se cobran según esta ciudad. ' +
     'Cada equipo de la cotización puede ir a una distinta.</p>' +
-    '<p class="mini" style="margin:0">Precio ' + (c.modalidad === "Arriendo" ? "de arriendo mensual" : "de venta") + ' según el catálogo.</p>' +
+    resumenLinea() +
     '<button class="btn btn-celeste btn-w" data-accion="guardar-linea">' + (l ? "Guardar cambios" : "Agregar a la cotización") + '</button>' +
     (l ? '<button class="btn btn-rojo btn-w" data-accion="quitar-linea-modal">Quitar de la cotización</button>' : ""),
     l ? "Editar línea de la cotización" : "Agregar a la cotización");
+}
+
+/* Lo que va a costar esta línea, antes de agregarla. */
+function resumenLinea(){
+  const c = A.cot;
+  const m = modelo(ctx.codigo);
+  if(!m) return "";
+  const catalogo = c.modalidad === "Arriendo" ? (m.arriendoUF || 0) : (m.ventaUF || 0);
+  const base = ctx.precioManual !== "" && ctx.precioManual != null
+    ? Number(ctx.precioManual) : catalogo;
+  const desc = Number(ctx.desc) || 0;
+  const neto = base * (1 - desc / 100);
+  const cant = Math.max(1, Number(ctx.cant) || 1);
+  const sub = neto * cant;
+  const uf = c.uf || A.uf || UF_DEF;
+
+  const envio = ctx.envioManual !== "" && ctx.envioManual != null
+    ? Number(ctx.envioManual) / uf
+    : (() => { const t = tarifaEnvio(ctx.codigo, ctx.destino); return t ? (t[1] / uf) * cant : 0; })();
+  const conEnvio = c.enviar !== false && envio > 0;
+
+  if(!base) return '<p class="aviso">Este equipo no tiene precio: escríbelo arriba o no se podrá ' +
+    'cotizar.</p>';
+
+  const fila = (k, uf2v, clpv, fuerte) =>
+    '<tr><td' + (fuerte ? ' style="font-weight:700;color:var(--azul)"' : "") + '>' + k + '</td>' +
+    '<td style="text-align:right' + (fuerte ? ";font-weight:700;color:var(--azul)" : "") + '">' +
+      uf2(uf2v) + ' UF</td>' +
+    '<td style="text-align:right' + (fuerte ? ";font-weight:700;color:var(--azul)" : "") + '">' +
+      clp(clpv) + '</td></tr>';
+
+  return '<div class="fila" style="display:block;background:var(--fondo)">' +
+    '<table class="specs" style="width:100%">' +
+      fila("Valor unitario" + (desc ? " con " + desc + "% de descuento" : ""), neto, neto * uf) +
+      (cant > 1 ? fila(cant + " equipos", sub, sub * uf) : "") +
+      (conEnvio ? fila("Envío a " + esc(ctx.destino), envio, envio * uf) : "") +
+      fila("Total de esta línea", sub + (conEnvio ? envio : 0),
+        (sub + (conEnvio ? envio : 0)) * uf, true) +
+    '</table>' +
+    (desc ? '<p class="mini" style="margin:6px 0 0">Sin descuento serían ' +
+      uf2(base * cant) + ' UF.</p>' : "") +
+    '<p class="mini" style="margin:4px 0 0">Con la UF de ' + clpUF(uf) + '.' +
+      (c.enviar === false ? " El envío no está incluido en la cotización." : "") + '</p>' +
+  '</div>';
 }
 
 function textoCot(){
@@ -7595,10 +7661,11 @@ document.addEventListener("click", async ev => {
   }
   if(a === "agregar-linea"){ leerCot(); return modalLinea(); }
   if(a === "guardar-linea"){
-    const linea = { codigo: val("l-codigo"), cant: Math.max(1, Number(val("l-cant")) || 1),
-      desc: Number(val("l-desc")) || 0, destino: val("l-destino") || ultimoDestino(),
-      envioManual: val("l-envio") === "" ? null : Number(val("l-envio")),
-      precioManual: val("l-precio") === "" ? null : Number(val("l-precio")) };
+    leerLinea();
+    const linea = { codigo: ctx.codigo, cant: Math.max(1, Number(ctx.cant) || 1),
+      desc: Number(ctx.desc) || 0, destino: ctx.destino || ultimoDestino(),
+      envioManual: ctx.envioManual === "" ? null : Number(ctx.envioManual),
+      precioManual: ctx.precioManual === "" ? null : Number(ctx.precioManual) };
     if(ctx.idx === null || ctx.idx === undefined) A.cot.lineas.push(linea);
     else A.cot.lineas[ctx.idx] = linea;
     await Store.set("cot", A.cot);
@@ -7867,6 +7934,10 @@ document.addEventListener("change", async ev => {
   if(ev.target.id === "t-persona"){ A.filtroPersona = ev.target.value; return pintar(); }
   if(ev.target.id === "v-motivo" && ctx && ctx.tipo === "visita"){
     leerVisita(); ctx.datos.motivo = ev.target.value; return pintarVisita();
+  }
+  if(["l-codigo","l-cant","l-desc","l-precio","l-envio","l-destino"].indexOf(ev.target.id) >= 0
+     && ctx && ctx.tipo === "linea"){
+    leerLinea(); return pintarLinea();
   }
   if(ev.target.id === "t-costo"){ leerTaller(); return pintarTaller(); }
   if(ev.target.id === "a-inactividad" || ev.target.id === "a-inactividad2"){
