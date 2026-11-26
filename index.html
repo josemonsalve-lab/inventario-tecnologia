@@ -2244,7 +2244,8 @@ function datosReparacion(m){
       ["Días en taller", d === null ? "—" : String(d)],
       ["Técnico", m.tecnico || "—"],
       ["Estado", m.estado],
-      ["Costo de la reparación", m.costo == null ? "—" : clp(m.costo)]
+      ["Costo de la reparación", m.costo == null ? "—"
+        : uf2(m.costo) + " UF  ·  " + clp(m.costo * (A.uf || UF_DEF))]
     ] };
 }
 
@@ -2345,13 +2346,15 @@ function docDelTaller(){
     sub: f + (A.q ? '   ·   Buscado: "' + A.q + '"' : ""),
     resumen: [["Reparaciones", nf.format(ms.length)],
       ["Días promedio", dias.length ? (dias.reduce((a, b) => a + b, 0) / dias.length).toFixed(1) : "—"],
-      ["Costo total", costo ? clp(costo) : "—"]],
-    cab: ["serie", "codigo", "cliente", "motivo", "estado", "tecnico", "ingreso", "salida", "dias", "costo_clp", "diagnostico", "solucion"],
+      ["Costo total", costo ? uf2(costo) + " UF  ·  " + clp(costo * (A.uf || UF_DEF)) : "—"]],
+    cab: ["serie", "codigo", "cliente", "motivo", "estado", "tecnico", "ingreso", "salida", "dias", "costo_uf", "costo_clp", "diagnostico", "solucion"],
     csv: ms.map(m => {
       const u = A.unidades.find(x => x.id === m.unidadId) || A.unidades.find(x => x.serie === m.serie);
       return [m.serie, m.codigo || "", (u && u.cliente) || m.cliente || "", m.motivo || "", m.estado,
         m.tecnico || "", m.fechaIngreso || "", m.fechaSalida || "",
-        diasTaller(m) === null ? "" : diasTaller(m), m.costo == null ? "" : m.costo,
+        diasTaller(m) === null ? "" : diasTaller(m),
+        m.costo == null ? "" : m.costo,
+        m.costo == null ? "" : Math.round(m.costo * (A.uf || UF_DEF)),
         m.diagnostico || "", m.solucion || ""];
     }),
     nota: "", nombre: "reporte-taller-" + hoy()
@@ -2803,7 +2806,7 @@ function vistaPanelArea(grupo){
     tarjetaPanel("Ingresos al taller por mes", barrasMes(barrasTaller), { vista: "taller" }) +
     tarjetaPanel("Equipos entregados por mes", barrasMes(barrasEntregas), { vista: "equipos" }) +
     (costo ? '<p class="mini" style="margin:0">Costo de reparaciones en el período: ' +
-      clp(costo) + '.</p>' : "");
+      uf2(costo) + ' UF · ' + clp(costo * (A.uf || UF_DEF)) + '.</p>' : "");
 }
 
 function vistaPanel(){
@@ -3234,9 +3237,13 @@ function pintarTaller(){
     '<datalist id="tecnicos2">' + tecnicos.map(t => '<option value="' + esc(t) + '">').join("") + '</datalist>' +
     '<label class="f"><span>Diagnóstico</span><textarea class="inp" id="t-diagnostico" rows="2">' + esc(m.diagnostico || "") + '</textarea></label>' +
     '<label class="f"><span>Solución aplicada</span><textarea class="inp" id="t-solucion" rows="2">' + esc(m.solucion || "") + '</textarea></label>' +
-    '<div class="f2"><label class="f"><span>Costo de la reparación (CLP)</span>' +
-      '<input class="inp" id="t-costo" type="number" min="0" value="' + esc(m.costo == null ? "" : m.costo) + '"></label>' +
+    '<div class="f2"><label class="f"><span>Costo de la reparación (UF)</span>' +
+      '<input class="inp" id="t-costo" type="number" min="0" step="0.01" value="' +
+      esc(m.costo == null ? "" : m.costo) + '"></label>' +
     '<label class="f"><span>Fecha de salida</span><input class="inp" id="t-salida" type="date" value="' + esc(String(m.fechaSalida || "").slice(0,10)) + '"></label></div>' +
+    '<p class="mini" style="margin:0">' + (m.costo
+      ? "Equivale a " + clp(m.costo * (A.uf || UF_DEF)) + " con la UF de hoy, " + clpUF(A.uf || UF_DEF) + "."
+      : "El valor se guarda en UF, así no se desactualiza. Abajo se muestra en pesos.") + '</p>' +
     '<label class="f"><span>Notas</span><textarea class="inp" id="t-notas" rows="2">' + esc(m.notas || "") + '</textarea></label>' +
 
     '<button class="btn btn-celeste btn-w" data-accion="guardar-taller">Guardar</button>' +
@@ -7629,6 +7636,7 @@ document.addEventListener("change", async ev => {
   if(ev.target.id === "v-motivo" && ctx && ctx.tipo === "visita"){
     leerVisita(); ctx.datos.motivo = ev.target.value; return pintarVisita();
   }
+  if(ev.target.id === "t-costo"){ leerTaller(); return pintarTaller(); }
   if(ev.target.id === "a-inactividad" || ev.target.id === "a-inactividad2"){
     A.inactividad = ev.target.value;
     await Store.set("inactividad", A.inactividad);
