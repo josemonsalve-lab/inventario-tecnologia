@@ -4422,9 +4422,20 @@ function pintarVisita(aviso){
           '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
           'stroke-width="2" stroke-linecap="round"><path d="M23 19a2 2 0 01-2 2H3a2 2 0 01-2-2V8a2 2 0 ' +
           '012-2h4l2-3h6l2 3h4a2 2 0 012 2z"/><circle cx="12" cy="13" r="4"/></svg>' +
-          '<span>Tomar foto</span></button>' : "") +
+          '<span>Tomar foto</span></button>' +
+          /* el atributo capture obliga a abrir la cámara: para elegir fotos ya
+             tomadas hace falta un segundo campo, sin capture y con multiple */
+          '<button class="foto-v agregar" data-accion="subir-visita">' +
+          '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+          'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+          '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/>' +
+          '<path d="M21 15l-5-5L5 21"/></svg>' +
+          '<span>Subir foto</span></button>' : "") +
     '</div>' +
+    '<p class="mini" style="margin:6px 0 0">Hasta 6 fotos: puedes tomarlas con la cámara o ' +
+      'elegir imágenes que ya tengas en el teléfono.</p>' +
     '<input type="file" accept="image/*" capture="environment" id="file-visita" hidden>' +
+    '<input type="file" accept="image/*" multiple id="file-visita-galeria" hidden>' +
 
     '<div class="sec">Firmas</div>' +
     cuadroFirma("tecnico", "Firma del técnico", ctx.firmaTecnico) +
@@ -4567,21 +4578,33 @@ function leerVisita(){
   }
 }
 
-async function fotoVisita(){
+/* origen "camara" abre la cámara; "galeria" deja elegir imágenes ya tomadas,
+   varias de una vez, hasta completar las seis que admite la visita. */
+async function fotoVisita(origen){
   leerVisita();
-  const inp = document.getElementById("file-visita");
+  const inp = document.getElementById(
+    origen === "galeria" ? "file-visita-galeria" : "file-visita");
   if(!inp) return;
   inp.onchange = async () => {
-    const f = inp.files && inp.files[0];
+    const elegidas = Array.from(inp.files || []);
     inp.value = "";
-    if(!f) return;
-    try{
-      const data = await comprimir(f, 1400, 0.72);
-      const id = uuid();
-      await guardarFoto(id, data);
-      ctx.fotos.push(id);
-      pintarVisita();
-    }catch(e){ pintarVisita("No se pudo usar esa foto: " + e.message); }
+    if(!elegidas.length) return;
+    const sitio = Math.max(0, 6 - ctx.fotos.length);
+    const usar = elegidas.slice(0, sitio);
+    let fallaron = 0;
+    for(const f of usar){
+      try{
+        const data = await comprimir(f, 1400, 0.72);
+        const id = uuid();
+        await guardarFoto(id, data);
+        ctx.fotos.push(id);
+      }catch(e){ fallaron++; }
+    }
+    let aviso = "";
+    if(fallaron) aviso = "No se pudieron usar " + fallaron + " de las imágenes elegidas.";
+    else if(elegidas.length > usar.length)
+      aviso = "Solo caben 6 fotos: se agregaron " + usar.length + ".";
+    pintarVisita(aviso);
   };
   inp.click();
 }
@@ -8007,7 +8030,8 @@ document.addEventListener("click", async ev => {
   if(a === "deshacer-importacion") return modalDeshacer();
   if(a === "confirmar-deshacer") return deshacerImportacion();
   if(a === "mas-menu") return menuMas();
-  if(a === "foto-visita") return fotoVisita();
+  if(a === "foto-visita") return fotoVisita("camara");
+  if(a === "subir-visita") return fotoVisita("galeria");
   if(a === "guardar-visita") return guardarVisita(false);
   if(a === "guardar-visita-borrador") return guardarVisita(true);
   if(a === "editar-visita"){ const id = ctx.id; cerrarModal(); return modalVisita(id); }
