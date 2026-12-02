@@ -761,6 +761,23 @@ function comprimir(file, max, calidad){
     fr.readAsDataURL(file);
   });
 }
+/* Las fotos vienen de cámaras distintas, cada una con su proporción. Si se
+   dibujan en una caja fija salen estiradas: esto calcula el tamaño mayor que
+   cabe dentro de la caja conservando la proporción original. */
+function medirImagen(data){
+  return new Promise(ok => {
+    const img = new Image();
+    img.onload = () => ok({ an: img.naturalWidth || img.width, al: img.naturalHeight || img.height });
+    img.onerror = () => ok(null);
+    img.src = data;
+  });
+}
+async function encajarFoto(data, anCaja, alCaja){
+  const m = await medirImagen(data);
+  if(!m || !m.an || !m.al) return { an: anCaja, al: alCaja };
+  const e = Math.min(anCaja / m.an, alCaja / m.al);
+  return { an: m.an * e, al: m.al * e };
+}
 const fotoKey = id => "foto:" + id;
 async function cargarFoto(id){
   if(A.fotos[id] !== undefined && A.fotos[id] !== null) return A.fotos[id];
@@ -2596,12 +2613,21 @@ async function reparacionPDF(){
     doc.setFont("helvetica", "bold"); doc.setFontSize(9); doc.setTextColor(...PDF_AZUL);
     doc.text("REGISTRO FOTOGRÁFICO", M, y);
     y += 5;
-    const an = (W - 2 * M - 6) / 2, al = an * 0.72;
-    fotos.forEach((f, i) => {
-      const cx = M + (i % 2) * (an + 6), cy = y + Math.floor(i / 2) * (al + 6);
-      try{ doc.addImage(f, "JPEG", cx, cy, an, al); }catch(e){}
-    });
-    y += Math.ceil(fotos.length / 2) * (al + 6);
+    /* con su proporción real: en una caja fija las fotos salen deformadas */
+    const an = (W - 2 * M - 6) / 2, alMax = an * 0.95;
+    for(let i = 0; i < fotos.length; i += 2){
+      const fila = fotos.slice(i, i + 2);
+      const cajas = [];
+      for(const f of fila) cajas.push(await encajarFoto(f, an, alMax));
+      const alto = Math.max(...cajas.map(c => c.al));
+      if(y + alto > H - 28){ doc.addPage(); y = 22; }
+      fila.forEach((f, j) => {
+        const c = cajas[j];
+        const cx = M + j * (an + 6) + (an - c.an) / 2;
+        try{ doc.addImage(f, "JPEG", cx, y + (alto - c.al) / 2, c.an, c.al); }catch(e){}
+      });
+      y += alto + 6;
+    }
   }
 
   pieRex(doc, W, H, "Rex+  ·  Mantenimiento de equipos",
@@ -4809,13 +4835,21 @@ async function pdfVisita(id){
     y += 3;
     doc.setTextColor(30, 85, 145); doc.setFont("helvetica", "bold"); doc.setFontSize(10);
     doc.text("REGISTRO FOTOGRÁFICO", M, y); y += 5;
-    const an = (AN - M * 2 - 6) / 2, al = an * 0.72;
-    fotos.forEach((f, i) => {
-      const cx = M + (i % 2) * (an + 6);
-      if(i % 2 === 0 && y + al > 258){ doc.addPage(); y = 20; }
-      try{ doc.addImage(f, "JPEG", cx, y, an, al); }catch(e){}
-      if(i % 2 === 1 || i === fotos.length - 1) y += al + 5;
-    });
+    /* cada foto se dibuja con su proporción real, centrada en su columna */
+    const an = (AN - M * 2 - 6) / 2, alMax = an * 0.95;
+    for(let i = 0; i < fotos.length; i += 2){
+      const fila = fotos.slice(i, i + 2);
+      const cajas = [];
+      for(const f of fila) cajas.push(await encajarFoto(f, an, alMax));
+      const alto = Math.max(...cajas.map(c => c.al));
+      if(y + alto > 258){ doc.addPage(); y = 20; }
+      fila.forEach((f, j) => {
+        const c = cajas[j];
+        const cx = M + j * (an + 6) + (an - c.an) / 2;
+        try{ doc.addImage(f, "JPEG", cx, y + (alto - c.al) / 2, c.an, c.al); }catch(e){}
+      });
+      y += alto + 5;
+    }
   }
 
   /* firmas al pie */
