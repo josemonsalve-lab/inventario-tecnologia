@@ -437,7 +437,8 @@ function deFila(tabla, f){
   }
   if(tabla === "unidades") o.costo = f.costo == null ? null : Number(f.costo);
   if(tabla === "facturas") o.monto = f.monto == null ? null : Number(f.monto);
-  if(tabla === "envios") o.costo = (f.costo == null || f.costo === "") ? null : Number(f.costo);
+  if(tabla === "envios" || tabla === "visitas")
+    o.costo = (f.costo == null || f.costo === "") ? null : Number(f.costo);
   if(tabla === "mantenimientos"){
     o.fotos = f.fotos || [];
     o.costo = f.costo == null ? null : Number(f.costo);
@@ -651,6 +652,19 @@ async function sincronizar(silencioso){
     }
     A.cotizaciones = (await traerTodo("cotizaciones", "select=*&order=creada.desc")).map(f => deFila("cotizaciones", f));
     A.tareas = (await traerTodo("tareas", "select=*&order=creada.desc")).map(f => deFila("tareas", f));
+    /* Las tarifas de instalación ajustadas en la app las lee todo el mundo:
+       el vendedor cotiza con las mismas que fijó el administrador. Si la
+       tabla todavía no existe, se sigue con los valores originales. */
+    try{
+      const tf = (await API.req("GET", "tarifas_instalacion?select=*")) || [];
+      A.tarifasInstal = {};
+      for(const t of tf) A.tarifasInstal[t.destino] = {
+        inst: t.inst == null ? null : Number(t.inst),
+        hora: t.hora == null ? null : Number(t.hora),
+        traslado: t.traslado == null ? null : Number(t.traslado),
+        nota: t.nota || "" };
+      await Store.set("tarifasInstal", A.tarifasInstal);
+    }catch(e){ /* tabla sin crear o sin permiso: quedan las de la aplicación */ }
     if(esAdmin()){
       A.envios = (await traerTodo("envios", "select=*&order=fecha.desc")).map(f => deFila("envios", f));
       A.direcciones = (await traerTodo("direcciones", "select=*&order=cliente")).map(f => deFila("direcciones", f));
@@ -676,7 +690,8 @@ async function sincronizar(silencioso){
     await Store.set("cache", { modelos: A.modelos, proveedores: A.proveedores, unidades: A.unidades,
       movs: A.movs, dispo: A.dispo, facturas: A.facturas, cotizaciones: A.cotizaciones,
       mantenimientos: A.mantenimientos, tareas: A.tareas, perfiles: A.perfiles,
-      envios: A.envios, direcciones: A.direcciones, visitas: A.visitas, ts: A.ultima, rol: A.rol });
+      envios: A.envios, direcciones: A.direcciones, visitas: A.visitas, ts: A.ultima, rol: A.rol,
+      tarifasInstal: A.tarifasInstal });
   }catch(e){
     A.enLinea = false;
     if(!silencioso) avisar("Sin conexión: mostrando la última copia");
@@ -690,6 +705,7 @@ async function usarCache(){
   A.cotizaciones = c.cotizaciones || []; A.mantenimientos = c.mantenimientos || [];
   A.tareas = c.tareas || []; A.perfiles = c.perfiles || [];
   A.envios = c.envios || []; A.direcciones = c.direcciones || []; A.visitas = c.visitas || [];
+  A.tarifasInstal = c.tarifasInstal || {};
   A.ultima = c.ts; A.enLinea = false;
   return true;
 }
@@ -698,14 +714,15 @@ async function usarCache(){
 const A = {
   modelos: [], proveedores: [], unidades: [], movs: [], fotos: {}, dispo: [], facturas: [],
   cotizaciones: [], cot: null, selEq: {}, mantenimientos: [], perfiles: [], tareas: [],
-  envios: [], direcciones: [], comunasCX: [], visitas: [], motivosVisita: [],
+  envios: [], direcciones: [], comunasCX: [], visitas: [], motivosVisita: [], tarifasInstal: {},
   zoho: { activo: false, ultima: "", modo: "traer" }, cxAmbiente: "prueba",
   rep: { tipo: "modelo", periodo: "todo", desde: "", hasta: "", situacion: "Todas",
          categoria: "Todas", proveedorId: "", usuario: "", panel: "", cols: {}, sel: {} },
   rol: "admin", enLinea: true, ultima: 0, uf: 0, ufFecha: "", ufDia: "", ufFuente: "", ultimoError: "",
   vista: "panel", q: "", filtro: "Todas", filtroModelo: "", filtroTipo: "", filtroSit: {}, filtroPersona: "",
   periodoT: "todo", desdeT: "", hastaT: "", ordenT: "recientes", filtroGrupo: "",
-  periodoC: "anio", desdeC: "", hastaC: "", filtroC: "Todo",
+  periodoC: "anio", desdeC: "", hastaC: "", filtroC: "Todo", motivoC: "",
+  tarifaDestino: "",
   panelGrupo: "General", panelPeriodo: "todo",
   soloBajos: false, sinGuardar: false
 };
@@ -897,7 +914,18 @@ async function abrirArchivo(f){
 }
 
 /* ------------------------------------------------------------- consultas */
-const modelo = cod => A.modelos.find(m => m.codigo === cod);
+/* Servicios que se cotizan sin ser equipos: no ocupan stock, no pagan envío
+   ni instalación y su valor se escribe en cada cotización, porque depende de
+   lo que haya que reparar. Viven aparte del catálogo para no aparecer en el
+   inventario, pero el cotizador los trata como una línea más. */
+const SERVICIOS_COT = [{
+  codigo: "SRV-REPMAN", nombre: "Reparación y mantenimiento de equipos",
+  modelo: "Servicio", categoria: "Servicios", servicio: true,
+  ventaUF: null, arriendoUF: null, ficha: {}
+}];
+const servicioCot = cod => SERVICIOS_COT.find(s => s.codigo === cod);
+const esServicio = cod => !!servicioCot(cod);
+const modelo = cod => A.modelos.find(m => m.codigo === cod) || servicioCot(cod);
 /* Un modelo desactivado sigue existiendo para el administrador, pero no se
    muestra ni se puede cotizar del lado del vendedor. */
 const activo = m => !m || m.activo !== false;
@@ -953,7 +981,7 @@ const nav = () => esAdmin() ? NAV_ADMIN : NAV_VEND;
 const TITULOS = { stock: "Stock por modelo", equipos:"Equipos por serie", proveedores:"Proveedores",
   movs:"Movimientos", reportes:"Reportes", ajustes:"Ajustes", taller:"Mantenimiento", tareas:"Tareas pendientes",
   panel:"Panel", envios:"Envíos", clientes:"Clientes", visitas:"Visitas a terreno", dispo:"Disponibilidad", cuenta:"Mi cuenta", cotiza:"Cotizador",
-  costos:"Costos de envíos y reparaciones" };
+  costos:"Costos y tarifas" };
 
 /* En el teléfono la barra solo muestra cinco accesos: el resto vive en
    "Más". En pantallas anchas, donde el menú va al costado, caben todos. */
@@ -1656,7 +1684,21 @@ const tarifaEnvio = (cod, destino) => {
   return null;
 };
 const codigosConTarifa = () => Object.keys(TARIFAS.envios).sort();
-const tarifaInstal = destino => TARIFAS.instal[destino] || null;
+/* La tarifa de instalación de cada ciudad se puede ajustar desde Costos.
+   Lo guardado manda sobre el valor original que trae la aplicación. */
+const tarifaInstal = destino => {
+  const propia = (A.tarifasInstal || {})[destino];
+  const base = TARIFAS.instal[destino] || null;
+  if(!propia) return base;
+  const r = Object.assign({}, base || { inst: 0, base: 0, traslado: 0, hora: 0, desde: "" });
+  if(propia.inst != null && propia.inst !== "") r.inst = Number(propia.inst);
+  if(propia.hora != null && propia.hora !== "") r.hora = Number(propia.hora);
+  if(propia.traslado != null && propia.traslado !== "") r.traslado = Number(propia.traslado);
+  if(propia.nota != null) r.desde = propia.nota;
+  r.propia = true;
+  return r;
+};
+const tarifaInstalOriginal = destino => TARIFAS.instal[destino] || null;
 const uf2 = n => (Math.round(n * 10000) / 10000).toFixed(2);
 /* La visita técnica de 2 horas vale lo mismo que una instalación en todas las
    ciudades de la planilla. La hora adicional viene neta y lleva el mismo margen. */
@@ -1671,7 +1713,7 @@ function cotVacia(){
 }
 
 function calcularCot(c){
-  const r = { equipos: 0, envio: 0, instalacion: 0, unidades: 0, sinTarifa: [], lineas: [] };
+  const r = { equipos: 0, servicios: 0, envio: 0, instalacion: 0, unidades: 0, sinTarifa: [], lineas: [] };
   for(const l of c.lineas){
     const m = modelo(l.codigo);
     if(!m) continue;
@@ -1681,6 +1723,13 @@ function calcularCot(c){
       : (c.modalidad === "Arriendo" ? (m.arriendoUF || 0) : (m.ventaUF || 0));
     const neto = base * (1 - (Number(l.desc) || 0) / 100);
     const sub = neto * l.cant;
+    /* un servicio se cobra una sola vez: no es stock, no viaja ni se instala */
+    if(m.servicio){
+      r.servicios += sub;
+      r.lineas.push({ l: l, m: m, neto: neto, sub: sub, env: 0, sinTarifa: false,
+        destino: "", servicio: true });
+      continue;
+    }
     r.equipos += sub;
     r.unidades += l.cant;
     const dest = l.destino || c.destino;            // cada línea puede ir a otra ciudad
@@ -1697,16 +1746,19 @@ function calcularCot(c){
   else if(c.envioManual !== null && c.envioManual !== "") r.envio = Number(c.envioManual);
   /* La instalación se cobra con la tarifa de la ciudad de cada equipo. Si se
      indica a mano cuántas instalaciones cobrar, se usa la ciudad principal. */
-  r.destinos = [...new Set(r.lineas.map(x => x.destino))];
+  /* las ciudades, las instalaciones y el envío miran solo los equipos */
+  r.equipoLineas = r.lineas.filter(x => !x.servicio);
+  r.srvLineas = r.lineas.filter(x => x.servicio);
+  r.destinos = [...new Set(r.equipoLineas.map(x => x.destino))];
   r.destinoPrincipal = r.destinos.length === 1 ? r.destinos[0]
     : (r.destinos.sort((a, b) =>
-        r.lineas.filter(x => x.destino === b).reduce((s, x) => s + x.l.cant, 0) -
-        r.lineas.filter(x => x.destino === a).reduce((s, x) => s + x.l.cant, 0))[0] || c.destino);
+        r.equipoLineas.filter(x => x.destino === b).reduce((s, x) => s + x.l.cant, 0) -
+        r.equipoLineas.filter(x => x.destino === a).reduce((s, x) => s + x.l.cant, 0))[0] || c.destino);
   r.nInst = c.instalar === false ? 0
     : (c.instalaciones === null || c.instalaciones === "" ? r.unidades : Math.max(0, Number(c.instalaciones)));
   if(c.instalar === false) r.instalacion = 0;
   else if(c.instalaciones === null || c.instalaciones === ""){
-    r.instalacion = r.lineas.reduce((a, x) => {
+    r.instalacion = r.equipoLineas.reduce((a, x) => {
       const i = tarifaInstal(x.destino);
       return a + (i ? i.inst * x.l.cant : 0);
     }, 0);
@@ -1720,9 +1772,11 @@ function calcularCot(c){
   const dv = (c.destinoManual && c.destino) ? c.destino : (r.destinoPrincipal || c.destino || "RM");
   r.destinoVisitas = dv;
   r.visitas = r.nVisitas * valorVisita(dv) + r.nHoras * valorHora(dv);
-  r.soloVisitas = !r.lineas.length && (r.nVisitas > 0 || r.nHoras > 0);
+  r.soloVisitas = !r.equipoLineas.length && (r.nVisitas > 0 || r.nHoras > 0 || r.servicios > 0);
   r.hayAlgo = r.lineas.length > 0 || r.nVisitas > 0 || r.nHoras > 0;
-  r.unico = r.envio + r.instalacion + r.visitas + (c.modalidad === "Arriendo" ? 0 : r.equipos);
+  /* la reparación se cobra una vez, también cuando los equipos van en arriendo */
+  r.unico = r.envio + r.instalacion + r.visitas + r.servicios +
+    (c.modalidad === "Arriendo" ? 0 : r.equipos);
   r.mensual = c.modalidad === "Arriendo" ? r.equipos : 0;
   r.ivaUnico = c.iva ? r.unico * IVA : 0;
   r.ivaMensual = c.iva ? r.mensual * IVA : 0;
@@ -1869,9 +1923,12 @@ async function cotizacionPDF(){
     doc.setFont("helvetica", "bold");
     doc.text(uf2(x.sub), cols[4], y, { align: "right" });
     doc.setFont("helvetica", "normal"); doc.setFontSize(8.5); doc.setTextColor(...GRIS);
-    doc.text(x.m.codigo + (x.l.desc ? "  ·  descuento " + x.l.desc + "%" : "") +
-      (x.l.destino ? "  ·  envío a " + x.l.destino : "") +
-      (c.modalidad === "Arriendo" ? "  ·  valor mensual" : ""), cols[1], y + 4.5);
+    doc.text(x.servicio
+      ? [x.l.detalle, x.l.desc ? "descuento " + x.l.desc + "%" : "", "servicio, sin envío ni instalación"]
+          .filter(Boolean).join("  ·  ")
+      : x.m.codigo + (x.l.desc ? "  ·  descuento " + x.l.desc + "%" : "") +
+        (x.l.destino ? "  ·  envío a " + x.l.destino : "") +
+        (c.modalidad === "Arriendo" ? "  ·  valor mensual" : ""), cols[1], y + 4.5);
     doc.setTextColor(...TEXTO);
     y += 12;
     if(nombre.length > 1){ doc.setFontSize(9); doc.text(nombre[1], cols[1], y - 4); y += 3; }
@@ -1890,24 +1947,26 @@ async function cotizacionPDF(){
     doc.setFontSize(negrita ? 11 : 10);
     doc.setTextColor(...(negrita ? AZUL : TEXTO));
     let etq = String(et);                       // que nunca choque con la columna de UF
-    const disp = (W - 46) - 94 - 26;            // se reserva el ancho de la cifra en UF
+    const XET = 84;                             // inicio de la etiqueta del total
+    const disp = (W - 46) - XET - 26;           // se reserva el ancho de la cifra en UF
     if(doc.getTextWidth(etq) > disp){
       while(etq.length > 4 && doc.getTextWidth(etq + "…") > disp) etq = etq.slice(0, -1);
       etq += "…";
     }
-    doc.text(etq, 94, y, { align: "left" });
+    doc.text(etq, XET, y, { align: "left" });
     doc.text(uf2(uf) + " UF", W - 46, y, { align: "right" });
     doc.text(clp(uf * c.uf), W - M, y, { align: "right" });
     y += 7;
   };
-  if(r.lineas.length){
+  if(r.equipoLineas.length){
     fila(c.modalidad === "Arriendo" ? "Arriendo mensual" : "Equipos", r.equipos);
     fila(c.enviar === false ? "Envío no incluido" : "Envío" + (c.seguro ? " con seguro" : ""), r.envio);
     fila(r.nInst ? "Instalación (" + r.nInst + ")" : "Instalación no incluida", r.instalacion);
   }
+  if(r.servicios) fila("Reparación y mantenimiento", r.servicios);
   if(r.visitas) fila("Visitas técnicas" + (r.nHoras ? " y horas extra" : ""), r.visitas);
   doc.setDrawColor(...CELESTE); doc.setLineWidth(0.5);
-  doc.line(94, y - 4.5, W - M, y - 4.5); doc.setLineWidth(0.2);
+  doc.line(84, y - 4.5, W - M, y - 4.5); doc.setLineWidth(0.2);
   y += 1;
   if(c.modalidad === "Arriendo"){
     fila("Pago único", r.unico, true);
@@ -1931,8 +1990,9 @@ async function cotizacionPDF(){
       (A.ufFuente ? ", según " + A.ufFuente + "." : "."),
     r.nInst ? "La instalación se cotiza por equipo instalado, salvo que se indique otra cantidad." : "",
     r.nVisitas ? "Cada visita técnica considera 2 horas en terreno; el tiempo adicional se cobra por hora." : "",
-    (r.lineas.length && c.enviar === false) ? "El envío no está incluido: el retiro queda por cuenta del cliente." : "",
-    r.lineas.length ? "Precios sujetos a disponibilidad de stock al momento de la aceptación." : "",
+    (r.equipoLineas.length && c.enviar === false) ? "El envío no está incluido: el retiro queda por cuenta del cliente." : "",
+    r.equipoLineas.length ? "Precios sujetos a disponibilidad de stock al momento de la aceptación." : "",
+    r.servicios ? "La reparación y mantenimiento se cobra por equipo atendido y no incluye repuestos mayores, que se cotizan aparte." : "",
     "Validez de la oferta: 15 días corridos desde la fecha indicada."
   ].filter(Boolean);
   for(const n of notas){
@@ -1994,22 +2054,26 @@ function vistaCotizador(){
       '<input class="inp" id="c-inst" type="number" min="0" value="' + (c.instalaciones === null ? "" : esc(c.instalaciones)) + '" ' +
       'placeholder="' + r.unidades + ' (una por equipo)"></label>' : "") + '</div>' +
 
-    '<div class="sec" style="margin:0">Equipos a cotizar</div>' +
+    '<div class="sec" style="margin:0">Equipos y servicios a cotizar</div>' +
     (r.lineas.length ? '<div class="lista">' + r.lineas.map((x,i) => {
-      const disp = disponiblesDe(x.l.codigo);
+      const srv = !!x.servicio;
+      const disp = srv ? Infinity : disponiblesDe(x.l.codigo);
       return '<div class="fila"><div class="t" data-linea="' + i + '" style="cursor:pointer"><b>' + esc(x.m.nombre || x.m.modelo || x.m.codigo) + '</b>' +
         '<span>' + x.l.cant + " × " + uf2(x.neto) + " UF" + (x.l.desc ? " (−" + x.l.desc + "%)" : "") +
-          (x.l.destino ? ' · <b style="color:var(--azul)">envío a ' + esc(x.l.destino) + '</b>' : "") + '</span>' +
-        (c.enviar && x.env ? '<span>Envío: ' + uf2(x.env) + ' UF</span>' : "") +
-        (!x.neto ? '<span style="color:var(--rojo)">Sin precio: escríbelo en la línea</span>' : "") +
+          (!srv && x.l.destino ? ' · <b style="color:var(--azul)">envío a ' + esc(x.l.destino) + '</b>' : "") + '</span>' +
+        (srv && x.l.detalle ? '<span>' + esc(x.l.detalle) + '</span>' : "") +
+        (srv ? '<span style="color:var(--azul)">Servicio: sin envío ni instalación</span>' : "") +
+        (!srv && c.enviar && x.env ? '<span>Envío: ' + uf2(x.env) + ' UF</span>' : "") +
+        (!x.neto ? '<span style="color:var(--rojo)">' +
+          (srv ? "Sin valor: escríbelo en la línea" : "Sin precio: escríbelo en la línea") + '</span>' : "") +
         (disp < x.l.cant ? '<span style="color:var(--rojo)">Solo ' + disp + ' disponibles hoy</span>' : "") +
-        (x.sinTarifa && c.enviar ? '<span style="color:var(--ambar-texto)">' +
+        (!srv && x.sinTarifa && c.enviar ? '<span style="color:var(--ambar-texto)">' +
           ((modelo(x.l.codigo) || {}).tarifaDe === ENVIO_MANUAL
             ? "Equipo voluminoso: escribe el envío en esta línea"
             : "Sin tarifa de envío a " + esc(x.destino)) + '</span>' : "") + '</div>' +
         '<div style="text-align:right"><b style="color:var(--azul)">' + uf2(x.sub) + ' UF</b></div>' +
         '<button data-quitar-linea="' + i + '" style="color:var(--n500);font-weight:700;padding:0 4px">×</button></div>';
-    }).join("") + '</div>' : '<p class="mini" style="margin:0">Elige los equipos que vas a cotizar, o deja esto vacío y cotiza solo visitas técnicas.</p>') +
+    }).join("") + '</div>' : '<p class="mini" style="margin:0">Elige los equipos o servicios que vas a cotizar, o deja esto vacío y cotiza solo visitas técnicas.</p>') +
     '<button class="btn btn-linea btn-w" data-accion="agregar-linea">Agregar a la cotización</button>' +
 
     '<div class="sec" style="margin:0">Visitas técnicas</div>' +
@@ -2024,13 +2088,16 @@ function vistaCotizador(){
 
     (r.hayAlgo ? '<div class="fila" style="display:block">' +
       '<table class="specs">' +
-      (r.lineas.length ? '<tr><td>' + (c.modalidad === "Arriendo" ? "Arriendo mensual" : "Equipos") + '</td><td>' + dinero(r.equipos) + '</td></tr>' : "") +
+      (r.equipoLineas.length ? '<tr><td>' + (c.modalidad === "Arriendo" ? "Arriendo mensual" : "Equipos") + '</td><td>' + dinero(r.equipos) + '</td></tr>' : "") +
+      (r.servicios ? '<tr><td>Reparación y mantenimiento' +
+        (r.srvLineas.length > 1 ? " · " + r.srvLineas.length + " líneas" : "") + '</td><td>' +
+        dinero(r.servicios) + '</td></tr>' : "") +
       (r.nVisitas || r.nHoras ? '<tr><td>Visitas técnicas' +
         (r.nVisitas ? " · " + r.nVisitas + (r.nVisitas === 1 ? " visita" : " visitas") : "") +
         (r.nHoras ? " · " + r.nHoras + " h adicionales" : "") + '</td><td>' + dinero(r.visitas) + '</td></tr>' : "") +
-      (r.lineas.length ? '<tr><td>' + (c.enviar ? "Envío a " + esc(r.destinos.join(", ")) + (c.seguro ? " (con seguro)" : "") : "Envío no incluido") +
+      (r.equipoLineas.length ? '<tr><td>' + (c.enviar ? "Envío a " + esc(r.destinos.join(", ")) + (c.seguro ? " (con seguro)" : "") : "Envío no incluido") +
         '</td><td>' + dinero(r.envio) + '</td></tr>' : "") +
-      (r.lineas.length ? '<tr><td>Instalación' + (r.nInst ? " · " + r.nInst + (r.nInst === 1 ? " instalación" : " instalaciones") : " no incluida") +
+      (r.equipoLineas.length ? '<tr><td>Instalación' + (r.nInst ? " · " + r.nInst + (r.nInst === 1 ? " instalación" : " instalaciones") : " no incluida") +
         (r.nInst && !ins ? " (sin tarifa)" : "") + '</td><td>' + dinero(r.instalacion) + '</td></tr>' : "") +
       (c.modalidad === "Arriendo"
         ? '<tr><td><b>Pago único (envío + instalación)</b></td><td>' + dinero(r.unico) + '</td></tr>' +
@@ -2088,7 +2155,8 @@ function modalLinea(idx){
     cant: l ? l.cant : 1, desc: l ? (l.desc || 0) : 0,
     destino: l ? l.destino : ultimoDestino(),
     precioManual: l && l.precioManual != null ? l.precioManual : "",
-    envioManual: l && l.envioManual != null ? l.envioManual : "" };
+    envioManual: l && l.envioManual != null ? l.envioManual : "",
+    detalle: l && l.detalle ? l.detalle : "" };
   pintarLinea();
 }
 
@@ -2101,40 +2169,80 @@ function leerLinea(){
   if(v("l-destino") !== null) ctx.destino = v("l-destino");
   if(v("l-precio") !== null) ctx.precioManual = v("l-precio");
   if(v("l-envio") !== null) ctx.envioManual = v("l-envio");
+  if(v("l-detalle") !== null) ctx.detalle = v("l-detalle");
 }
 
-function pintarLinea(){
+/* Solo el recuadro de totales de la línea se vuelve a dibujar: así el campo
+   que se está escribiendo no pierde el foco ni se reemplaza a mitad de camino. */
+function refrescarResumenLinea(){
+  const d = document.getElementById("l-resumen");
+  if(d) d.innerHTML = resumenLinea();
+}
+
+/* Un servicio no tiene precio de catálogo, así que se propone el último que
+   se cotizó: casi siempre la mantención se repite con el mismo valor. */
+function valorUsadoServicio(codigo){
+  const dentro = (A.cot.lineas || []).filter(l => l.codigo === codigo && l.precioManual);
+  if(dentro.length) return Number(dentro[dentro.length - 1].precioManual);
+  for(const q of A.cotizaciones || []){
+    const l = (q.lineas || []).filter(x => x.codigo === codigo && x.precioManual).pop();
+    if(l) return Number(l.precioManual);
+  }
+  return null;
+}
+
+function pintarLinea(aviso){
   const c = A.cot;
   const l = (ctx.idx === null || ctx.idx === undefined) ? null : c.lineas[ctx.idx];
+  const srv = esServicio(ctx.codigo);
   abrirModal(
-    '<label class="f"><span>Equipo</span><select class="inp" id="l-codigo">' +
+    (aviso ? '<div class="aviso">' + esc(aviso) + '</div>' : "") +
+    '<label class="f"><span>' + (srv ? "Servicio" : "Equipo") + '</span>' +
+    '<select class="inp" id="l-codigo"><optgroup label="Equipos">' +
       modelosVisibles().map(m => {
         const precio = c.modalidad === "Arriendo" ? m.arriendoUF : m.ventaUF;
         return '<option value="' + esc(m.codigo) + '"' + (ctx.codigo === m.codigo ? " selected" : "") + '>' +
           esc(m.codigo) + " · " + esc(m.nombre || m.modelo || "") +
           (precio ? "" : "  (sin precio)") + (activo(m) ? "" : "  (inactivo)") + '</option>';
-      }).join("") + '</select></label>' +
-    '<div class="f2"><label class="f"><span>Cantidad</span><input class="inp" id="l-cant" type="number" min="1" value="' + esc(ctx.cant) + '"></label>' +
+      }).join("") + '</optgroup><optgroup label="Servicios">' +
+      SERVICIOS_COT.map(sv => '<option value="' + esc(sv.codigo) + '"' +
+        (ctx.codigo === sv.codigo ? " selected" : "") + '>' + esc(sv.nombre) + '</option>').join("") +
+      '</optgroup></select></label>' +
+    '<div class="f2"><label class="f"><span>' + (srv ? "Equipos a atender" : "Cantidad") + '</span>' +
+      '<input class="inp" id="l-cant" type="number" min="1" value="' + esc(ctx.cant) + '"></label>' +
     '<label class="f"><span>Descuento %</span><input class="inp" id="l-desc" type="number" min="0" max="100" value="' + esc(ctx.desc) + '"></label></div>' +
     (function(){
       const mSel = modelo(ctx.codigo) || null;
       const pCat = mSel ? (c.modalidad === "Arriendo" ? mSel.arriendoUF : mSel.ventaUF) : null;
-      return '<label class="f"><span>Precio unitario en UF</span>' +
+      const ultimo = srv ? valorUsadoServicio(ctx.codigo) : null;
+      return '<label class="f"><span>' + (srv ? "Valor unitario del servicio en UF" : "Precio unitario en UF") + '</span>' +
         '<input class="inp" id="l-precio" type="number" step="0.01" min="0" value="' +
         esc(ctx.precioManual) + '" placeholder="' +
-        (pCat ? "Catálogo: " + uf2(pCat) + " UF" : "Este modelo no tiene precio: escríbelo") + '"></label>' +
-        '<p class="mini" style="margin:0">En blanco usa el precio del catálogo.</p>';
+        (srv
+          ? (ultimo ? "La última vez se cotizó en " + uf2(ultimo) + " UF" : "Escribe el valor acordado")
+          : (pCat ? "Catálogo: " + uf2(pCat) + " UF" : "Este modelo no tiene precio: escríbelo")) +
+        '"></label>' +
+        '<p class="mini" style="margin:0">' +
+        (srv
+          ? "El servicio no tiene precio de catálogo: su valor se acuerda en cada cotización." +
+            (ultimo ? " Dejándolo en blanco se usa " + uf2(ultimo) + " UF, lo cotizado la vez anterior." : "")
+          : "En blanco usa el precio del catálogo.") + '</p>';
     })() +
-    '<label class="f"><span>Envío de esta línea (CLP, opcional)</span>' +
-      '<input class="inp" id="l-envio" type="number" min="0" value="' +
-      esc(ctx.envioManual) + '" placeholder="Dejar vacío usa la tarifa"></label>' +
-    '<label class="f"><span>Destino de este equipo</span><select class="inp" id="l-destino">' +
-      TARIFAS.destinos.map(x => '<option value="' + esc(x) + '"' +
-        (ctx.destino === x ? " selected" : "") + '>' + esc(x) + '</option>').join("") +
-      '</select></label>' +
-    '<p class="mini" style="margin:0">El envío y la instalación de esta línea se cobran según esta ciudad. ' +
-    'Cada equipo de la cotización puede ir a una distinta.</p>' +
-    resumenLinea() +
+    (srv
+      ? '<label class="f"><span>Detalle (opcional)</span><input class="inp" id="l-detalle" value="' +
+        esc(ctx.detalle || "") + '" placeholder="Cambio de lector, mantención preventiva…"></label>' +
+        '<p class="mini" style="margin:0">Aparece bajo el servicio en la cotización y en el PDF. ' +
+        'Este ítem no paga envío ni instalación.</p>'
+      : '<label class="f"><span>Envío de esta línea (CLP, opcional)</span>' +
+        '<input class="inp" id="l-envio" type="number" min="0" value="' +
+        esc(ctx.envioManual) + '" placeholder="Dejar vacío usa la tarifa"></label>' +
+        '<label class="f"><span>Destino de este equipo</span><select class="inp" id="l-destino">' +
+        TARIFAS.destinos.map(x => '<option value="' + esc(x) + '"' +
+          (ctx.destino === x ? " selected" : "") + '>' + esc(x) + '</option>').join("") +
+        '</select></label>' +
+        '<p class="mini" style="margin:0">El envío y la instalación de esta línea se cobran según esta ciudad. ' +
+        'Cada equipo de la cotización puede ir a una distinta.</p>') +
+    '<div id="l-resumen">' + resumenLinea() + '</div>' +
     '<button class="btn btn-celeste btn-w" data-accion="guardar-linea">' + (l ? "Guardar cambios" : "Agregar a la cotización") + '</button>' +
     (l ? '<button class="btn btn-rojo btn-w" data-accion="quitar-linea-modal">Quitar de la cotización</button>' : ""),
     l ? "Editar línea de la cotización" : "Agregar a la cotización");
@@ -2145,7 +2253,10 @@ function resumenLinea(){
   const c = A.cot;
   const m = modelo(ctx.codigo);
   if(!m) return "";
-  const catalogo = c.modalidad === "Arriendo" ? (m.arriendoUF || 0) : (m.ventaUF || 0);
+  const srv = !!m.servicio;
+  const catalogo = srv
+    ? (valorUsadoServicio(ctx.codigo) || 0)
+    : (c.modalidad === "Arriendo" ? (m.arriendoUF || 0) : (m.ventaUF || 0));
   const base = ctx.precioManual !== "" && ctx.precioManual != null
     ? Number(ctx.precioManual) : catalogo;
   const desc = Number(ctx.desc) || 0;
@@ -2154,13 +2265,15 @@ function resumenLinea(){
   const sub = neto * cant;
   const uf = c.uf || A.uf || UF_DEF;
 
-  const envio = ctx.envioManual !== "" && ctx.envioManual != null
-    ? Number(ctx.envioManual) / uf
-    : (() => { const t = tarifaEnvio(ctx.codigo, ctx.destino); return t ? (t[1] / uf) * cant : 0; })();
-  const conEnvio = c.enviar !== false && envio > 0;
+  const envio = srv ? 0
+    : (ctx.envioManual !== "" && ctx.envioManual != null
+      ? Number(ctx.envioManual) / uf
+      : (() => { const t = tarifaEnvio(ctx.codigo, ctx.destino); return t ? (t[1] / uf) * cant : 0; })());
+  const conEnvio = !srv && c.enviar !== false && envio > 0;
 
-  if(!base) return '<p class="aviso">Este equipo no tiene precio: escríbelo arriba o no se podrá ' +
-    'cotizar.</p>';
+  if(!base) return '<p class="aviso">' + (srv
+    ? "Escribe el valor en UF de este servicio."
+    : "Este equipo no tiene precio: escríbelo arriba o no se podrá cotizar.") + '</p>';
 
   const fila = (k, uf2v, clpv, fuerte) =>
     '<tr><td' + (fuerte ? ' style="font-weight:700;color:var(--azul)"' : "") + '>' + k + '</td>' +
@@ -2172,7 +2285,7 @@ function resumenLinea(){
   return '<div class="fila" style="display:block;background:var(--fondo)">' +
     '<table class="specs" style="width:100%">' +
       fila("Valor unitario" + (desc ? " con " + desc + "% de descuento" : ""), neto, neto * uf) +
-      (cant > 1 ? fila(cant + " equipos", sub, sub * uf) : "") +
+      (cant > 1 ? fila(cant + (srv ? " equipos atendidos" : " equipos"), sub, sub * uf) : "") +
       (conEnvio ? fila("Envío a " + esc(ctx.destino), envio, envio * uf) : "") +
       fila("Total de esta línea", sub + (conEnvio ? envio : 0),
         (sub + (conEnvio ? envio : 0)) * uf, true) +
@@ -2180,7 +2293,8 @@ function resumenLinea(){
     (desc ? '<p class="mini" style="margin:6px 0 0">Sin descuento serían ' +
       uf2(base * cant) + ' UF.</p>' : "") +
     '<p class="mini" style="margin:4px 0 0">Con la UF de ' + clpUF(uf) + '.' +
-      (c.enviar === false ? " El envío no está incluido en la cotización." : "") + '</p>' +
+      (srv ? " El servicio no paga envío ni instalación."
+        : (c.enviar === false ? " El envío no está incluido en la cotización." : "")) + '</p>' +
   '</div>';
 }
 
@@ -2192,7 +2306,7 @@ function textoCot(){
   L.push("Destino: " + (r.destinos.length ? r.destinos.join(", ") : r.destinoVisitas) + " · " + c.modalidad);
   L.push("");
   r.lineas.forEach(x => L.push("- " + x.l.cant + " × " + (x.m.nombre || x.m.modelo || x.m.codigo) +
-    (x.l.destino ? " a " + x.l.destino : "") +
+    (x.servicio ? (x.l.detalle ? " (" + x.l.detalle + ")" : "") : (x.l.destino ? " a " + x.l.destino : "")) +
     ": " + uf2(x.sub) + " UF (" + clp(x.sub * c.uf) + ")"));
   if(r.nVisitas) L.push("- " + r.nVisitas + " × visita técnica de 2 horas en " + r.destinoVisitas +
     ": " + uf2(r.nVisitas * valorVisita(r.destinoVisitas)) + " UF");
@@ -2259,7 +2373,13 @@ function abrirCot(id){
     uf: Number(x.uf) || A.uf || UF_DEF, seguro: !!x.seguro, iva: !!x.iva,
     visitas: Number(x.visitas) || 0, horas: Number(x.horas) || 0,
     enviar: x.enviar !== false, instalar: x.instalar !== false, instalaciones: (x.instalaciones === null || x.instalaciones === undefined) ? null : Number(x.instalaciones),
-    lineas: (x.lineas || []).map(l => ({ codigo: l.codigo, cant: Number(l.cant) || 1, desc: Number(l.desc) || 0 })),
+    /* se conserva todo lo de cada línea: antes se perdían el precio escrito
+       a mano, el envío de la línea y su ciudad al reabrir la cotización */
+    lineas: (x.lineas || []).map(l => ({ codigo: l.codigo, cant: Number(l.cant) || 1,
+      desc: Number(l.desc) || 0, destino: l.destino || "", detalle: l.detalle || "",
+      servicio: !!l.servicio || esServicio(l.codigo),
+      precioManual: l.precioManual == null || l.precioManual === "" ? null : Number(l.precioManual),
+      envioManual: l.envioManual == null || l.envioManual === "" ? null : Number(l.envioManual) })),
     envioManual: null };
   A.vista = "cotiza";
   pintar();
@@ -5794,13 +5914,13 @@ async function borrarTarea(){
    los dos se puede corregir a mano, porque lo cotizado no siempre es
    lo que termina facturado.
    =================================================================== */
-const TIPOS_COSTO = ["Todo", "Envíos", "Reparaciones", "Sin costo"];
+const TIPOS_COSTO = ["Todo", "Envíos", "Reparaciones", "Visitas", "Sin costo"];
 
 /* Un envío cuesta el día que se despacha; una reparación, el día que
    sale del taller, y mientras sigue dentro, el día que entró. */
-const fechaCosto = x => x.clase === "envio"
-  ? String(x.obj.fecha || "").slice(0, 10)
-  : String(x.obj.fechaSalida || x.obj.fechaIngreso || "").slice(0, 10);
+const fechaCosto = x => x.clase === "rep"
+  ? String(x.obj.fechaSalida || x.obj.fechaIngreso || "").slice(0, 10)
+  : String(x.obj.fecha || "").slice(0, 10);
 
 function listaCostos(){
   const { desde, hasta } = rangoPeriodo(A.periodoC, A.desdeC, A.hastaC);
@@ -5824,12 +5944,24 @@ function listaCostos(){
       costo: m.costo == null || m.costo === "" ? null : Number(m.costo),
       clp: (Number(m.costo) || 0) * uf,
     })),
+    ...(A.visitas || []).map(v => ({
+      clase: "visita", id: v.id, obj: v,
+      titulo: v.cliente || "Visita sin cliente",
+      detalle: [v.motivo, v.tecnico, v.ubicacion].filter(Boolean).join(" · "),
+      motivo: v.motivo || "",
+      equipos: (v.series || []).length,
+      costo: v.costo == null || v.costo === "" ? null : Number(v.costo),
+      clp: Number(v.costo) || 0,
+    })),
   ];
 
+  const mot = A.motivoC || "";
   return items.filter(x => {
     const f = fechaCosto(x);
     if(desde && (!f || f < desde)) return false;
     if(hasta && (!f || f > hasta)) return false;
+    if(mot && x.clase === "visita" && x.motivo !== mot) return false;
+    if(mot && x.clase !== "visita") return false;
     if(!q) return true;
     return sinTildes((x.titulo + " " + x.detalle).toLowerCase()).includes(q);
   }).sort((a, b) => String(fechaCosto(b)).localeCompare(String(fechaCosto(a))));
@@ -5842,6 +5974,7 @@ function vistaCostos(){
 
   const envios = todos.filter(x => x.clase === "envio");
   const reps = todos.filter(x => x.clase === "rep");
+  const vis = todos.filter(x => x.clase === "visita");
   const sinCosto = todos.filter(x => x.costo == null);
   const sumaCLP = l => l.reduce((a, x) => a + (x.clp || 0), 0);
   const sumaUF = l => l.reduce((a, x) => a + (x.costo || 0), 0);
@@ -5869,6 +6002,7 @@ function vistaCostos(){
     '<tr><td>Envíos</td><td>' + nf.format(envios.length) + ' · ' + clp(sumaCLP(envios)) + '</td></tr>' +
     '<tr><td>Reparaciones</td><td>' + nf.format(reps.length) + ' · ' + uf2(sumaUF(reps)) + ' UF · ' +
       clp(sumaCLP(reps)) + '</td></tr>' +
+    '<tr><td>Visitas a terreno</td><td>' + nf.format(vis.length) + ' · ' + clp(sumaCLP(vis)) + '</td></tr>' +
     '<tr><td><b>Total del período</b></td><td><b>' + clp(sumaCLP(todos)) + '</b></td></tr>' +
     (sinCosto.length
       ? '<tr><td>Sin costo cargado</td><td>' + nf.format(sinCosto.length) + '</td></tr>' : "") +
@@ -5876,18 +6010,30 @@ function vistaCostos(){
     '<p class="mini" style="margin:8px 0 0">Las reparaciones se guardan en UF y aquí se valoran con la ' +
     'de hoy, ' + clpUF(uf) + '. Toca cualquier línea para corregir su costo.</p></div>';
 
-    const ver = f === "Envíos" ? envios
+  const ver = f === "Envíos" ? envios
     : f === "Reparaciones" ? reps
+    : f === "Visitas" ? vis
     : f === "Sin costo" ? sinCosto : todos;
+
+  /* el motivo solo tiene sentido mirando visitas */
+  const motivos = [...new Set((A.visitas || []).map(v => v.motivo).filter(Boolean))].sort();
+  const filtroMotivo = (f === "Visitas" && motivos.length)
+    ? '<label class="f" style="margin-bottom:12px"><span>Motivo de la visita</span>' +
+      '<select class="inp" id="k-motivo"><option value="">Todos los motivos</option>' +
+      motivos.map(m => '<option value="' + esc(m) + '"' +
+        (A.motivoC === m ? " selected" : "") + '>' + esc(m) + '</option>').join("") +
+      '</select></label>'
+    : "";
 
   const lista = !ver.length
     ? '<p class="mini">Sin movimientos con costo en este período.</p>'
     : '<div class="lista">' + ver.map(x =>
       '<button class="fila" data-costo="' + x.clase + ':' + esc(x.id) + '"><div class="t">' +
       '<b>' + esc(x.titulo) + '</b>' +
-      '<span>' + (x.clase === "envio" ? "Envío" : "Reparación") + ' · ' + fechaCorta(fechaCosto(x)) +
+      '<span>' + (x.clase === "envio" ? "Envío" : x.clase === "rep" ? "Reparación" : "Visita") +
+        ' · ' + fechaCorta(fechaCosto(x)) +
         (x.detalle ? " · " + esc(x.detalle) : "") + '</span>' +
-      (x.clase === "envio" && x.equipos
+      (x.clase !== "rep" && x.equipos
         ? '<span>' + x.equipos + (x.equipos === 1 ? " equipo" : " equipos") + '</span>' : "") +
       '</div>' +
       (x.costo == null
@@ -5898,64 +6044,96 @@ function vistaCostos(){
           '</div>') +
       '</button>').join("") + '</div>';
 
-  return chipsPeriodo + rango + chipsTipo + resumen + lista +
+  return chipsPeriodo + rango + chipsTipo + filtroMotivo + resumen + lista +
     (ver.length ? '<button class="btn btn-suave btn-w" style="margin-top:12px" ' +
-      'data-accion="csv-costos">Descargar el detalle en CSV</button>' : "");
+      'data-accion="csv-costos">Descargar el detalle en CSV</button>' : "") +
+    '<div class="sec">Tarifas de instalación</div>' +
+    '<p class="mini" style="margin:0 0 8px">Lo que se cobra por instalar en cada ciudad y por la hora ' +
+    'adicional de visita técnica. Es la tabla que usa el cotizador: lo que cambies acá se aplica a las ' +
+    'próximas cotizaciones de todos los vendedores.</p>' +
+    '<button class="btn btn-linea btn-w" data-accion="tarifas-instal">Ver y editar las tarifas' +
+    (Object.keys(A.tarifasInstal || {}).length
+      ? ' (' + Object.keys(A.tarifasInstal).length + ' ajustadas)' : "") + '</button>';
 }
 
 /* --- corregir el costo de una línea --- */
+const objetoCosto = (clase, id) =>
+  (clase === "envio" ? (A.envios || [])
+   : clase === "visita" ? (A.visitas || [])
+   : (A.mantenimientos || [])).find(x => x.id === id);
+
 function modalCosto(clave){
   const [clase, id] = String(clave).split(":");
-  const obj = clase === "envio"
-    ? (A.envios || []).find(x => x.id === id)
-    : (A.mantenimientos || []).find(x => x.id === id);
-  if(!obj) return;
+  if(!objetoCosto(clase, id)) return;
   ctx = { tipo: "costo", clase: clase, id: id };
   pintarCosto();
 }
 
+/* La reparación se guarda en UF; el envío y la visita, en pesos. */
+const costoEnUF = clase => clase === "rep";
+
 function pintarCosto(aviso){
-  const esEnvio = ctx.clase === "envio";
-  const obj = esEnvio
-    ? (A.envios || []).find(x => x.id === ctx.id)
-    : (A.mantenimientos || []).find(x => x.id === ctx.id);
+  const clase = ctx.clase;
+  const obj = objetoCosto(clase, ctx.id);
   if(!obj) return cerrarModal();
-  const uf = A.uf || UF_DEF;
+  const enUF = costoEnUF(clase);
   const actual = ctx.valor !== undefined ? ctx.valor : (obj.costo == null ? "" : obj.costo);
   const num = Number(actual);
+  const titulo = clase === "envio" ? "Costo del envío"
+    : clase === "visita" ? "Costo de la visita" : "Costo de la reparación";
+  const cabeza = clase === "envio" ? (obj.cliente || "Envío")
+    : clase === "visita" ? (obj.cliente || "Visita") : (obj.serie || "Reparación");
+  const sub = clase === "envio"
+    ? [obj.servicio, obj.comuna, obj.ot ? "OT " + obj.ot : ""]
+    : clase === "visita"
+      ? [obj.motivo, obj.tecnico, obj.ubicacion]
+      : [obj.codigo, obj.cliente, obj.motivo];
 
   abrirModal(
     (aviso ? '<div class="aviso">' + esc(aviso) + '</div>' : "") +
     '<div class="fila" style="display:block;background:var(--fondo)"><div class="t">' +
-      '<b style="font-size:15px">' + esc(esEnvio ? (obj.cliente || "Envío") : (obj.serie || "Reparación")) + '</b>' +
-      '<span>' + (esEnvio
-        ? esc([obj.servicio, obj.comuna, obj.ot ? "OT " + obj.ot : ""].filter(Boolean).join(" · "))
-        : esc([obj.codigo, obj.cliente, obj.motivo].filter(Boolean).join(" · "))) + '</span>' +
-      '<span>' + fechaCorta(esEnvio ? obj.fecha : (obj.fechaSalida || obj.fechaIngreso)) + '</span>' +
+      '<b style="font-size:15px">' + esc(cabeza) + '</b>' +
+      '<span>' + esc(sub.filter(Boolean).join(" · ")) + '</span>' +
+      '<span>' + fechaCorta(clase === "rep" ? (obj.fechaSalida || obj.fechaIngreso) : obj.fecha) + '</span>' +
     '</div></div>' +
 
-    '<label class="f"><span>' + (esEnvio ? "Costo del envío (CLP)" : "Costo de la reparación (UF)") + '</span>' +
-    '<input class="inp" id="k-valor" type="number" min="0" step="' + (esEnvio ? "1" : "0.01") + '" value="' +
+    '<label class="f"><span>' + (enUF ? "Costo de la reparación (UF)"
+      : clase === "visita" ? "Costo de la visita (CLP)" : "Costo del envío (CLP)") + '</span>' +
+    '<input class="inp" id="k-valor" type="number" min="0" step="' + (enUF ? "0.01" : "1") + '" value="' +
       esc(actual) + '"></label>' +
-    '<p class="mini" style="margin:0" id="k-nota">' + esc(notaCosto(esEnvio, obj, num)) + '</p>' +
+    '<p class="mini" style="margin:0" id="k-nota">' + esc(notaCosto(clase, obj, num)) + '</p>' +
     '<button class="btn btn-celeste btn-w" data-accion="guardar-costo">Guardar el costo</button>' +
     '<button class="btn btn-linea btn-w" data-accion="abrir-origen">' +
-      (esEnvio ? "Abrir la ficha del envío" : "Abrir la reparación") + '</button>',
-    esEnvio ? "Costo del envío" : "Costo de la reparación");
+      (clase === "envio" ? "Abrir la ficha del envío"
+        : clase === "visita" ? "Abrir la visita" : "Abrir la reparación") + '</button>',
+    titulo);
 }
 
 /* El pie del campo explica de dónde sale el valor y, en las reparaciones,
    cuánto es en pesos. Se actualiza solo, sin redibujar la ventana, para no
    quitarle el foco al campo mientras se escribe. */
-function notaCosto(esEnvio, obj, num){
+function notaCosto(clase, obj, num){
   const uf = A.uf || UF_DEF;
-  if(esEnvio)
+  if(clase === "envio")
     return obj.servicio
       ? "Lo trajo la cotización de Chilexpress. Si la factura llegó con otro valor, corrígelo aquí."
       : "Escribe lo que costó despachar estos equipos.";
+  if(clase === "visita"){
+    const t = tarifaInstal(destinoDeVisita(obj));
+    return "Lo que costó la visita: técnico, traslado y viáticos." +
+      (t && t.inst ? " En " + destinoDeVisita(obj) + " se cobra " + uf2(t.inst) + " UF (" +
+        clp(t.inst * uf) + ") por instalación." : "");
+  }
   return num
     ? "Equivale a " + clp(num * uf) + " con la UF de hoy, " + clpUF(uf) + "."
     : "Se guarda en UF para que no pierda valor con el tiempo.";
+}
+
+/* La ciudad de una visita sale de su dirección; si no se reconoce, RM. */
+function destinoDeVisita(v){
+  const txt = sinTildes(((v.direccion || "") + " " + (v.ubicacion || "")).toUpperCase());
+  for(const d of TARIFAS.destinos) if(txt.includes(sinTildes(d))) return d;
+  return "RM";
 }
 
 function leerCosto(){
@@ -5966,31 +6144,158 @@ function leerCosto(){
 function refrescarNotaCosto(){
   const nota = document.getElementById("k-nota");
   if(!nota || ctx.tipo !== "costo") return;
-  const esEnvio = ctx.clase === "envio";
-  const obj = esEnvio
-    ? (A.envios || []).find(x => x.id === ctx.id)
-    : (A.mantenimientos || []).find(x => x.id === ctx.id);
+  const obj = objetoCosto(ctx.clase, ctx.id);
   if(!obj) return;
-  nota.textContent = notaCosto(esEnvio, obj, Number(ctx.valor));
+  nota.textContent = notaCosto(ctx.clase, obj, Number(ctx.valor));
 }
 
 async function guardarCosto(){
   leerCosto();
-  const esEnvio = ctx.clase === "envio";
-  const obj = esEnvio
-    ? (A.envios || []).find(x => x.id === ctx.id)
-    : (A.mantenimientos || []).find(x => x.id === ctx.id);
+  const clase = ctx.clase;
+  const obj = objetoCosto(clase, ctx.id);
   if(!obj) return cerrarModal();
   const txt = String(ctx.valor == null ? "" : ctx.valor).trim();
   if(txt !== "" && !(Number(txt) >= 0)) return pintarCosto("Escribe un número, o déjalo vacío");
   obj.costo = txt === "" ? null : Number(txt);
-  await persistir(esEnvio ? "envios" : "mantenimientos", obj);
-  registrar("Costo corregido: " + (esEnvio
-    ? "envío a " + (obj.cliente || "cliente") + " · " + clp(obj.costo || 0)
-    : "reparación " + (obj.serie || "") + " · " + (obj.costo == null ? "sin costo" : uf2(obj.costo) + " UF")),
-    esEnvio ? (obj.series || [])[0] || "" : obj.serie || "");
+  await persistir(clase === "envio" ? "envios" : clase === "visita" ? "visitas" : "mantenimientos", obj);
+  const dicho = obj.costo == null ? "sin costo"
+    : (costoEnUF(clase) ? uf2(obj.costo) + " UF" : clp(obj.costo));
+  registrar("Costo corregido: " + (clase === "envio" ? "envío a " + (obj.cliente || "cliente")
+    : clase === "visita" ? "visita a " + (obj.cliente || "cliente")
+    : "reparación " + (obj.serie || "")) + " · " + dicho,
+    clase === "rep" ? (obj.serie || "") : ((obj.series || [])[0] || ""));
   cerrarModal(); pintar();
   avisar("Costo actualizado");
+}
+
+/* --- tarifas de instalación por ciudad --------------------------------
+   Es lo que se le cobra al cliente por instalar en cada ciudad y por la
+   hora adicional de visita técnica. Lo que se guarda acá manda sobre el
+   valor original de la aplicación y lo usan todos los vendedores. */
+function modalTarifas(){
+  ctx = { tipo: "tarifas" };
+  pintarTarifasInstal();
+}
+
+function pintarTarifasInstal(){
+  const uf = A.uf || UF_DEF;
+  const propias = A.tarifasInstal || {};
+  const filas = TARIFAS.destinos.map(d => {
+    const t = tarifaInstal(d) || { inst: 0, hora: 0, desde: "" };
+    const org = tarifaInstalOriginal(d) || {};
+    const cambiada = !!propias[d];
+    return '<button class="fila" data-tarifa="' + esc(d) + '"><div class="t">' +
+      '<b>' + esc(d) + (cambiada ? ' <span class="pt pt-ok">ajustada</span>' : "") + '</b>' +
+      '<span>Hora adicional: ' + uf2((t.hora || 0) * MARGEN_SERVICIO) + ' UF' +
+        (t.desde ? ' · ' + esc(t.desde) : "") + '</span>' +
+      (cambiada && org.inst ? '<span>Antes: ' + uf2(org.inst) + ' UF</span>' : "") +
+      '</div><div style="text-align:right"><b style="color:var(--azul)">' + uf2(t.inst || 0) + ' UF</b>' +
+      '<span class="mini" style="display:block">' + clp((t.inst || 0) * uf) + '</span></div></button>';
+  }).join("");
+
+  abrirModal(
+    '<p class="mini" style="margin:0 0 10px">Valores en UF. Con la de hoy, ' + clpUF(uf) + '. ' +
+    'La hora adicional se muestra ya con el margen de servicio que aplica el cotizador. ' +
+    'Toca una ciudad para cambiarla.</p>' +
+    '<div class="lista">' + filas + '</div>',
+    "Tarifas de instalación");
+}
+
+function modalTarifa(destino){
+  const t = tarifaInstal(destino) || { inst: 0, hora: 0, traslado: 0, desde: "" };
+  ctx = { tipo: "tarifa", destino: destino,
+    inst: t.inst == null ? "" : t.inst, hora: t.hora == null ? "" : t.hora,
+    traslado: t.traslado == null ? "" : t.traslado, nota: t.desde || "" };
+  pintarTarifa();
+}
+
+function leerTarifa(){
+  const v = id => { const e = document.getElementById(id); return e ? e.value : null; };
+  if(v("tf-inst") !== null) ctx.inst = v("tf-inst");
+  if(v("tf-hora") !== null) ctx.hora = v("tf-hora");
+  if(v("tf-traslado") !== null) ctx.traslado = v("tf-traslado");
+  if(v("tf-nota") !== null) ctx.nota = v("tf-nota");
+}
+
+function pintarTarifa(aviso){
+  const uf = A.uf || UF_DEF;
+  const org = tarifaInstalOriginal(ctx.destino) || {};
+  const cambiada = !!(A.tarifasInstal || {})[ctx.destino];
+  const inst = Number(ctx.inst) || 0, hora = Number(ctx.hora) || 0;
+
+  abrirModal(
+    (aviso ? '<div class="aviso">' + esc(aviso) + '</div>' : "") +
+    '<label class="f"><span>Instalación en ' + esc(ctx.destino) + ' (UF)</span>' +
+    '<input class="inp" id="tf-inst" type="number" min="0" step="0.01" value="' + esc(ctx.inst) + '"></label>' +
+    '<p class="mini" style="margin:0">' + clp(inst * uf) + ' con la UF de hoy' +
+      (org.inst ? '. Valor original de la aplicación: ' + uf2(org.inst) + ' UF' : "") + '.</p>' +
+
+    '<label class="f"><span>Hora adicional, neta (UF)</span>' +
+    '<input class="inp" id="tf-hora" type="number" min="0" step="0.01" value="' + esc(ctx.hora) + '"></label>' +
+    '<p class="mini" style="margin:0">El cotizador la cobra con el margen de servicio: ' +
+      uf2(hora * MARGEN_SERVICIO) + ' UF (' + clp(hora * MARGEN_SERVICIO * uf) + ').</p>' +
+
+    '<label class="f"><span>Traslado incluido (UF)</span>' +
+    '<input class="inp" id="tf-traslado" type="number" min="0" step="0.01" value="' + esc(ctx.traslado) + '"></label>' +
+    '<label class="f"><span>Nota</span><input class="inp" id="tf-nota" value="' + esc(ctx.nota) +
+      '" placeholder="Desde Talca"></label>' +
+    '<p class="mini" style="margin:0">La nota aparece en el cotizador y en el PDF cuando el técnico ' +
+    'viaja desde otra ciudad.</p>' +
+
+    '<button class="btn btn-celeste btn-w" data-accion="guardar-tarifa">Guardar la tarifa</button>' +
+    (cambiada ? '<button class="btn btn-suave btn-w" data-accion="restaurar-tarifa">' +
+      'Volver al valor original</button>' : "") +
+    '<button class="btn btn-linea btn-w" data-accion="tarifas-instal">Volver a la lista</button>',
+    "Tarifa de " + ctx.destino);
+}
+
+async function guardarTarifasInstal(destino, valores){
+  if(valores) A.tarifasInstal[destino] = valores;
+  else delete A.tarifasInstal[destino];
+  await Store.set("tarifasInstal", A.tarifasInstal);
+  if(REMOTO){
+    try{
+      if(valores){
+        await API.req("POST", "tarifas_instalacion?on_conflict=destino",
+          [{ destino: destino, inst: valores.inst, hora: valores.hora,
+             traslado: valores.traslado, nota: valores.nota }],
+          "resolution=merge-duplicates,return=minimal");
+      } else {
+        await API.req("DELETE", "tarifas_instalacion?destino=eq." + encodeURIComponent(destino),
+          null, "return=minimal");
+      }
+    }catch(e){
+      return "Quedó guardada en este dispositivo, pero no se pudo subir: " + e.message +
+        ". Si la tabla no existe todavía, ejecuta tarifas-visitas.sql en Supabase.";
+    }
+  }
+  return "";
+}
+
+async function guardarTarifa(){
+  leerTarifa();
+  const inst = String(ctx.inst).trim(), hora = String(ctx.hora).trim();
+  if(inst === "" || !(Number(inst) >= 0)) return pintarTarifa("Escribe el valor de la instalación en UF");
+  if(hora !== "" && !(Number(hora) >= 0)) return pintarTarifa("La hora adicional tiene que ser un número");
+  const valores = { inst: Number(inst), hora: hora === "" ? 0 : Number(hora),
+    traslado: String(ctx.traslado).trim() === "" ? 0 : Number(ctx.traslado),
+    nota: String(ctx.nota || "").trim() };
+  const problema = await guardarTarifasInstal(ctx.destino, valores);
+  registrar("Tarifa de instalación de " + ctx.destino + ": " + uf2(valores.inst) + " UF", "");
+  pintar();
+  if(problema) return pintarTarifa(problema);
+  avisar("Tarifa guardada");
+  modalTarifas();
+}
+
+async function restaurarTarifa(){
+  const d = ctx.destino;
+  const problema = await guardarTarifasInstal(d, null);
+  registrar("Tarifa de instalación de " + d + " vuelta al valor original", "");
+  pintar();
+  if(problema){ ctx = { tipo: "tarifa", destino: d }; return pintarTarifa(problema); }
+  avisar("Se volvió al valor original");
+  modalTarifas();
 }
 
 function csvCostos(){
@@ -5999,11 +6304,12 @@ function csvCostos(){
   const ver = listaCostos().filter(x =>
     f === "Envíos" ? x.clase === "envio"
     : f === "Reparaciones" ? x.clase === "rep"
+    : f === "Visitas" ? x.clase === "visita"
     : f === "Sin costo" ? x.costo == null : true);
   descargarCSV("costos-" + hoy(),
     ["tipo", "fecha", "detalle", "referencia", "equipos", "costo_uf", "costo_clp"],
     ver.map(x => [
-      x.clase === "envio" ? "Envío" : "Reparación",
+      x.clase === "envio" ? "Envío" : x.clase === "rep" ? "Reparación" : "Visita",
       fechaCosto(x), x.titulo, x.detalle, x.equipos,
       x.clase === "rep" && x.costo != null ? x.costo : "",
       x.costo == null ? "" : Math.round(x.clp),
@@ -7921,7 +8227,7 @@ async function borrarTodo(){
 
 /* ------------------------------------------------------------------ eventos */
 document.addEventListener("click", async ev => {
-  const t = ev.target.closest("[data-nav],[data-cat],[data-bajos],[data-sit],[data-modelo],[data-unidad],[data-proveedor],[data-accion],[data-abrir],[data-cerrar],[data-velo],[data-foto-idx],[data-quitar-foto],[data-factura],[data-quitar-serie],[data-cot],[data-quitar-linea],[data-cotiza],[data-linea],[data-rep],[data-periodo],[data-panel],[data-col],[data-selfila],[data-vaciarmod],[data-seleq],[data-mant],[data-sitm],[data-usuario],[data-tarea],[data-hecha],[data-persona],[data-zproy],[data-ir],[data-pgrupo],[data-pperiodo],[data-envio],[data-cxserv],[data-cliente],[data-climod],[data-coti],[data-visita],[data-visitacli],[data-nota],[data-quitafoto],[data-limpiafirma],[data-quitarserietaller],[data-lote],[data-tallercli],[data-costo],[data-cper],[data-ctipo]");
+  const t = ev.target.closest("[data-nav],[data-cat],[data-bajos],[data-sit],[data-modelo],[data-unidad],[data-proveedor],[data-accion],[data-abrir],[data-cerrar],[data-velo],[data-foto-idx],[data-quitar-foto],[data-factura],[data-quitar-serie],[data-cot],[data-quitar-linea],[data-cotiza],[data-linea],[data-rep],[data-periodo],[data-panel],[data-col],[data-selfila],[data-vaciarmod],[data-seleq],[data-mant],[data-sitm],[data-usuario],[data-tarea],[data-hecha],[data-persona],[data-zproy],[data-ir],[data-pgrupo],[data-pperiodo],[data-envio],[data-cxserv],[data-cliente],[data-climod],[data-coti],[data-visita],[data-visitacli],[data-nota],[data-quitafoto],[data-limpiafirma],[data-quitarserietaller],[data-lote],[data-tallercli],[data-costo],[data-cper],[data-ctipo],[data-tarifa]");
   if(!t) return;
   const d = t.dataset;
 
@@ -7987,8 +8293,9 @@ document.addEventListener("click", async ev => {
     return pintar();
   }
   if(d.costo) return modalCosto(d.costo);
+  if(d.tarifa) return modalTarifa(d.tarifa);
   if(d.cper){ A.periodoC = d.cper; return pintar(); }
-  if(d.ctipo){ A.filtroC = d.ctipo; return pintar(); }
+  if(d.ctipo){ A.filtroC = d.ctipo; if(d.ctipo !== "Visitas") A.motivoC = ""; return pintar(); }
   if(d.mant) return modalTaller(d.mant);
   if(d.usuario) return modalUsuario(d.usuario);
   if(d.zproy) return elegirProyectoZoho(d.zproy);
@@ -8134,10 +8441,23 @@ document.addEventListener("click", async ev => {
   if(a === "agregar-linea"){ leerCot(); return modalLinea(); }
   if(a === "guardar-linea"){
     leerLinea();
-    const linea = { codigo: ctx.codigo, cant: Math.max(1, Number(ctx.cant) || 1),
-      desc: Number(ctx.desc) || 0, destino: ctx.destino || ultimoDestino(),
-      envioManual: ctx.envioManual === "" ? null : Number(ctx.envioManual),
-      precioManual: ctx.precioManual === "" ? null : Number(ctx.precioManual) };
+    const srv = esServicio(ctx.codigo);
+    /* el servicio se queda con lo escrito o, si va en blanco, con lo que se
+       cotizó la vez anterior; sin ninguno de los dos no tiene sentido guardar */
+    const valorSrv = ctx.precioManual === "" || ctx.precioManual == null
+      ? valorUsadoServicio(ctx.codigo) : Number(ctx.precioManual);
+    if(srv && !(valorSrv > 0)){
+      ctx.precioManual = "";
+      return pintarLinea("Escribe el valor en UF de la reparación o mantenimiento");
+    }
+    const linea = srv
+      ? { codigo: ctx.codigo, servicio: true, cant: Math.max(1, Number(ctx.cant) || 1),
+          desc: Number(ctx.desc) || 0, detalle: String(ctx.detalle || "").trim(),
+          destino: "", envioManual: null, precioManual: valorSrv }
+      : { codigo: ctx.codigo, cant: Math.max(1, Number(ctx.cant) || 1),
+          desc: Number(ctx.desc) || 0, destino: ctx.destino || ultimoDestino(),
+          envioManual: ctx.envioManual === "" ? null : Number(ctx.envioManual),
+          precioManual: ctx.precioManual === "" ? null : Number(ctx.precioManual) };
     if(ctx.idx === null || ctx.idx === undefined) A.cot.lineas.push(linea);
     else A.cot.lineas[ctx.idx] = linea;
     await Store.set("cot", A.cot);
@@ -8221,11 +8541,15 @@ document.addEventListener("click", async ev => {
   }
   if(a === "convertir-costos") return convertirCostosTaller(t);
   if(a === "guardar-costo") return guardarCosto();
+  if(a === "tarifas-instal") return modalTarifas();
+  if(a === "guardar-tarifa") return guardarTarifa();
+  if(a === "restaurar-tarifa") return restaurarTarifa();
   if(a === "csv-costos") return csvCostos();
   if(a === "abrir-origen"){
     const clase = ctx.clase, id = ctx.id;
     cerrarModal();
-    return clase === "envio" ? fichaEnvio(id) : modalTaller(id);
+    return clase === "envio" ? fichaEnvio(id)
+      : clase === "visita" ? fichaVisita(id) : modalTaller(id);
   }
   if(a === "aplicar-conversion") return aplicarConversion(t);
   if(a === "tarifas") return modalTarifas();
@@ -8417,9 +8741,12 @@ document.addEventListener("change", async ev => {
   if(ev.target.id === "v-motivo" && ctx && ctx.tipo === "visita"){
     leerVisita(); ctx.datos.motivo = ev.target.value; return pintarVisita();
   }
-  if(["l-codigo","l-cant","l-desc","l-precio","l-envio","l-destino"].indexOf(ev.target.id) >= 0
+  if(ev.target.id === "l-codigo" && ctx && ctx.tipo === "linea"){
+    leerLinea(); return pintarLinea();      // cambiar de ítem cambia los campos
+  }
+  if(["l-cant","l-desc","l-precio","l-envio","l-destino","l-detalle"].indexOf(ev.target.id) >= 0
      && ctx && ctx.tipo === "linea"){
-    leerLinea(); return pintarLinea();
+    leerLinea(); return refrescarResumenLinea();
   }
   if(ev.target.id === "t-costo"){ leerTaller(); return pintarTaller(); }
   if(ev.target.id === "a-inactividad" || ev.target.id === "a-inactividad2"){
@@ -8435,6 +8762,7 @@ document.addEventListener("change", async ev => {
   if(ev.target.id === "t-orden"){ A.ordenT = ev.target.value; return pintar(); }
   if(ev.target.id === "t-desde"){ A.desdeT = ev.target.value; return pintar(); }
   if(ev.target.id === "t-hasta"){ A.hastaT = ev.target.value; return pintar(); }
+  if(ev.target.id === "k-motivo"){ A.motivoC = ev.target.value; return pintar(); }
   if(ev.target.id === "k-desde"){ A.desdeC = ev.target.value; return pintar(); }
   if(ev.target.id === "k-hasta"){ A.hastaC = ev.target.value; return pintar(); }
   if(ev.target.id === "k-valor" && ctx && ctx.tipo === "costo"){ leerCosto(); return refrescarNotaCosto(); }
