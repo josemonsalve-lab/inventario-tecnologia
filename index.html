@@ -437,6 +437,7 @@ function deFila(tabla, f){
   }
   if(tabla === "unidades") o.costo = f.costo == null ? null : Number(f.costo);
   if(tabla === "facturas") o.monto = f.monto == null ? null : Number(f.monto);
+  if(tabla === "envios") o.costo = (f.costo == null || f.costo === "") ? null : Number(f.costo);
   if(tabla === "mantenimientos"){
     o.fotos = f.fotos || [];
     o.costo = f.costo == null ? null : Number(f.costo);
@@ -704,6 +705,7 @@ const A = {
   rol: "admin", enLinea: true, ultima: 0, uf: 0, ufFecha: "", ufDia: "", ufFuente: "", ultimoError: "",
   vista: "panel", q: "", filtro: "Todas", filtroModelo: "", filtroTipo: "", filtroSit: {}, filtroPersona: "",
   periodoT: "todo", desdeT: "", hastaT: "", ordenT: "recientes", filtroGrupo: "",
+  periodoC: "anio", desdeC: "", hastaC: "", filtroC: "Todo",
   panelGrupo: "General", panelPeriodo: "todo",
   soloBajos: false, sinGuardar: false
 };
@@ -940,16 +942,18 @@ const ICO = {
   envios: "M3 7h11v9H3zM14 10h4l3 3v3h-7zM7 19a2 2 0 100-4 2 2 0 000 4zM17 19a2 2 0 100-4 2 2 0 000 4z",
   visitas: "M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 1116 0zM12 7v6M9 10h6",
   clientes: "M7 11a3 3 0 100-6 3 3 0 000 6zM17 11a3 3 0 100-6 3 3 0 000 6zM2 20v-1a5 5 0 015-5 5 5 0 015 5v1M12 20v-1a5 5 0 015-5 5 5 0 015 5v1",
-  tareas: "M9 11l2 2 4-4M4 5h16v16H4zM9 3h6v2H9z"
+  tareas: "M9 11l2 2 4-4M4 5h16v16H4zM9 3h6v2H9z",
+  costos: "M12 2v20M17 6.5c0-1.9-2.2-3-5-3s-5 1-5 3 2.2 2.8 5 3.3 5 1.4 5 3.4-2.2 3.3-5 3.3-5-1.3-5-3.3"
 };
 const NAV_ADMIN = [["panel","Panel"],["tareas","Tareas"],["visitas","Visitas"],["envios","Envíos"],
-  ["taller","Taller"],["proveedores","Proveedores"],["clientes","Clientes"],["stock","Stock"],
-  ["equipos","Equipos"],["cotiza","Cotizar"],["reportes","Reportes"],["ajustes","Ajustes"]];
+  ["taller","Taller"],["costos","Costos"],["proveedores","Proveedores"],["clientes","Clientes"],
+  ["stock","Stock"],["equipos","Equipos"],["cotiza","Cotizar"],["reportes","Reportes"],["ajustes","Ajustes"]];
 const NAV_VEND  = [["panel","Panel"],["stock","Catálogo"],["dispo","Disponibilidad"],["cotiza","Cotizador"],["cuenta","Mi cuenta"]];
 const nav = () => esAdmin() ? NAV_ADMIN : NAV_VEND;
 const TITULOS = { stock: "Stock por modelo", equipos:"Equipos por serie", proveedores:"Proveedores",
   movs:"Movimientos", reportes:"Reportes", ajustes:"Ajustes", taller:"Mantenimiento", tareas:"Tareas pendientes",
-  panel:"Panel", envios:"Envíos", clientes:"Clientes", visitas:"Visitas a terreno", dispo:"Disponibilidad", cuenta:"Mi cuenta", cotiza:"Cotizador" };
+  panel:"Panel", envios:"Envíos", clientes:"Clientes", visitas:"Visitas a terreno", dispo:"Disponibilidad", cuenta:"Mi cuenta", cotiza:"Cotizador",
+  costos:"Costos de envíos y reparaciones" };
 
 /* En el teléfono la barra solo muestra cinco accesos: el resto vive en
    "Más". En pantallas anchas, donde el menú va al costado, caben todos. */
@@ -3118,7 +3122,9 @@ function vistaPanelArea(grupo){
     tarjetaPanel("Ingresos al taller por mes", barrasMes(barrasTaller), { vista: "taller" }) +
     tarjetaPanel("Equipos entregados por mes", barrasMes(barrasEntregas), { vista: "equipos" }) +
     (costo ? '<p class="mini" style="margin:0">Costo de reparaciones en el período: ' +
-      uf2(costo) + ' UF · ' + clp(costo * (A.uf || UF_DEF)) + '.</p>' : "");
+      uf2(costo) + ' UF · ' + clp(costo * (A.uf || UF_DEF)) + '. ' +
+      '<button data-ir="costos" style="color:var(--azul);font-weight:700;text-decoration:underline">' +
+      'Ver los costos</button></p>' : "");
 }
 
 function vistaPanel(){
@@ -3857,11 +3863,15 @@ const fechaTarea = t => String(t.vence || t.creada || "").slice(0, 10);
 const PERIODOS_T = [["todo","Todo"],["mes","Este mes"],["pasado","Mes pasado"],
   ["3m","Últimos 3 meses"],["anio","Este año"],["rango","Fechas propias"]];
 
-function rangoTareas(){
+function rangoTareas(){ return rangoPeriodo(A.periodoT, A.desdeT, A.hastaT); }
+
+/* Traduce un período ("mes", "anio"…) a un par de fechas. Lo usan las tareas
+   y los costos, que ofrecen los mismos períodos. */
+function rangoPeriodo(periodo, desdePropio, hastaPropio){
   const hoyD = new Date(hoy() + "T12:00:00");
   const iso = d => d.toISOString().slice(0, 10);
-  const p = A.periodoT || "todo";
-  if(p === "rango") return { desde: A.desdeT || "", hasta: A.hastaT || "" };
+  const p = periodo || "todo";
+  if(p === "rango") return { desde: desdePropio || "", hasta: hastaPropio || "" };
   if(p === "mes"){
     const d = new Date(hoyD.getFullYear(), hoyD.getMonth(), 1);
     return { desde: iso(d), hasta: "" };
@@ -5139,6 +5149,15 @@ function pintarEnvio(aviso){
         '<b style="color:var(--azul)">' + clp(o.precio) + '</b></button>').join("") + '</div>'
       : "") +
 
+    '<div class="sec">Costo</div>' +
+    '<label class="f"><span>Costo del envío (CLP)</span><input class="inp" id="e-costo" type="number" ' +
+      'min="0" step="1" value="' +
+      /* a diferencia del resto, aquí un campo vaciado a propósito debe
+         quedar vacío y no volver al valor guardado */
+      esc(ctx.costo !== undefined ? ctx.costo : (e && e.costo != null ? e.costo : "")) + '"></label>' +
+    '<p class="mini" style="margin:0">Al elegir un servicio cotizado se llena solo. Si la factura de ' +
+    'Chilexpress llega con otro valor, corrígelo aquí o desde la pantalla de Costos.</p>' +
+
     '<label class="f"><span>Notas</span><input class="inp" id="e-notas" value="' + esc(g("notas")) + '"></label>' +
     '<button class="btn btn-linea btn-w" data-accion="cotizar-envio">Cotizar con Chilexpress</button>' +
     '<button class="btn btn-celeste btn-w" data-accion="guardar-envio">' +
@@ -5154,6 +5173,9 @@ function leerEnvio(){
   ["peso", "alto", "ancho", "largo"].forEach(k => {
     if(v("e-" + k) !== null) ctx[k] = Number(v("e-" + k)) || 0;
   });
+  /* el costo puede quedar vacío a propósito: no se fuerza a cero */
+  const costo = v("e-costo");
+  if(costo !== null) ctx.costo = costo === "" ? "" : Number(costo);
   const s = v("e-series");
   if(s !== null) ctx.series = s.split(/[,\n]+/).map(x => x.trim()).filter(Boolean);
   const c = (A.comunasCX || []).find(x => sinTildes(x.nombre) === sinTildes(ctx.comuna || ""));
@@ -5204,7 +5226,10 @@ async function guardarEnvio(){
     ancho: ctx.ancho || 20, largo: ctx.largo || 30, notas: ctx.notas || "",
     servicio: sel ? sel.nombre : (ctx.id ? undefined : ""),
     servicioCodigo: sel ? sel.codigo : (ctx.id ? undefined : ""),
-    costo: sel ? sel.precio : (ctx.id ? undefined : null)
+    /* manda lo escrito en el campo; si no se tocó, el valor cotizado */
+    costo: ctx.costo !== undefined
+      ? (ctx.costo === "" ? null : Number(ctx.costo))
+      : (sel ? sel.precio : (ctx.id ? undefined : null))
   };
   let e;
   if(ctx.id){ e = A.envios.find(x => x.id === ctx.id); Object.assign(e, datos); }
@@ -5761,6 +5786,230 @@ async function borrarTarea(){
   avisar("Tarea eliminada");
 }
 
+/* ===================================================================
+   Costos de envíos y reparaciones
+   Reúne en una sola pantalla lo que cuesta mover y reparar equipos:
+   el envío se guarda en pesos (lo que cobra Chilexpress) y la
+   reparación en UF (así no se desvaloriza con los años). Cualquiera de
+   los dos se puede corregir a mano, porque lo cotizado no siempre es
+   lo que termina facturado.
+   =================================================================== */
+const TIPOS_COSTO = ["Todo", "Envíos", "Reparaciones", "Sin costo"];
+
+/* Un envío cuesta el día que se despacha; una reparación, el día que
+   sale del taller, y mientras sigue dentro, el día que entró. */
+const fechaCosto = x => x.clase === "envio"
+  ? String(x.obj.fecha || "").slice(0, 10)
+  : String(x.obj.fechaSalida || x.obj.fechaIngreso || "").slice(0, 10);
+
+function listaCostos(){
+  const { desde, hasta } = rangoPeriodo(A.periodoC, A.desdeC, A.hastaC);
+  const q = sinTildes(A.q.toLowerCase());
+  const uf = A.uf || UF_DEF;
+
+  const items = [
+    ...(A.envios || []).map(e => ({
+      clase: "envio", id: e.id, obj: e,
+      titulo: e.cliente || "Envío sin cliente",
+      detalle: [e.servicio, e.comuna, e.ot ? "OT " + e.ot : ""].filter(Boolean).join(" · "),
+      equipos: (e.series || []).length,
+      costo: e.costo == null || e.costo === "" ? null : Number(e.costo),
+      clp: Number(e.costo) || 0,
+    })),
+    ...(A.mantenimientos || []).map(m => ({
+      clase: "rep", id: m.id, obj: m,
+      titulo: (m.serie || "Equipo sin serie") + (m.cliente ? " · " + m.cliente : ""),
+      detalle: [m.codigo, m.motivo, m.estado].filter(Boolean).join(" · "),
+      equipos: 1,
+      costo: m.costo == null || m.costo === "" ? null : Number(m.costo),
+      clp: (Number(m.costo) || 0) * uf,
+    })),
+  ];
+
+  return items.filter(x => {
+    const f = fechaCosto(x);
+    if(desde && (!f || f < desde)) return false;
+    if(hasta && (!f || f > hasta)) return false;
+    if(!q) return true;
+    return sinTildes((x.titulo + " " + x.detalle).toLowerCase()).includes(q);
+  }).sort((a, b) => String(fechaCosto(b)).localeCompare(String(fechaCosto(a))));
+}
+
+function vistaCostos(){
+  const uf = A.uf || UF_DEF;
+  const todos = listaCostos();
+  const f = TIPOS_COSTO.indexOf(A.filtroC) >= 0 ? A.filtroC : "Todo";
+
+  const envios = todos.filter(x => x.clase === "envio");
+  const reps = todos.filter(x => x.clase === "rep");
+  const sinCosto = todos.filter(x => x.costo == null);
+  const sumaCLP = l => l.reduce((a, x) => a + (x.clp || 0), 0);
+  const sumaUF = l => l.reduce((a, x) => a + (x.costo || 0), 0);
+
+  const chipsPeriodo = '<div class="chips">' + PERIODOS_T.map(([k, t]) =>
+    '<button class="chip ' + ((A.periodoC || "anio") === k ? "on" : "") + '" data-cper="' + k + '">' +
+    esc(t) + '</button>').join("") + '</div>';
+
+  const rango = A.periodoC === "rango"
+    ? '<div class="f2" style="margin-bottom:12px">' +
+      '<label class="f"><span>Desde</span><input class="inp" id="k-desde" type="date" value="' +
+        esc(A.desdeC || "") + '"></label>' +
+      '<label class="f"><span>Hasta</span><input class="inp" id="k-hasta" type="date" value="' +
+        esc(A.hastaC || "") + '"></label></div>'
+    : "";
+
+  const chipsTipo = '<div class="chips" style="padding-top:0">' + TIPOS_COSTO.map(t =>
+    '<button class="chip ' + (f === t ? "on" : "") + (t === "Sin costo" && sinCosto.length ? " alerta" : "") +
+    '" data-ctipo="' + esc(t) + '">' + esc(t) +
+    (t === "Sin costo" && sinCosto.length ? " (" + sinCosto.length + ")" : "") +
+    '</button>').join("") + '</div>';
+
+  const resumen =
+    '<div class="fila" style="display:block;margin-bottom:12px"><table class="specs">' +
+    '<tr><td>Envíos</td><td>' + nf.format(envios.length) + ' · ' + clp(sumaCLP(envios)) + '</td></tr>' +
+    '<tr><td>Reparaciones</td><td>' + nf.format(reps.length) + ' · ' + uf2(sumaUF(reps)) + ' UF · ' +
+      clp(sumaCLP(reps)) + '</td></tr>' +
+    '<tr><td><b>Total del período</b></td><td><b>' + clp(sumaCLP(todos)) + '</b></td></tr>' +
+    (sinCosto.length
+      ? '<tr><td>Sin costo cargado</td><td>' + nf.format(sinCosto.length) + '</td></tr>' : "") +
+    '</table>' +
+    '<p class="mini" style="margin:8px 0 0">Las reparaciones se guardan en UF y aquí se valoran con la ' +
+    'de hoy, ' + clpUF(uf) + '. Toca cualquier línea para corregir su costo.</p></div>';
+
+    const ver = f === "Envíos" ? envios
+    : f === "Reparaciones" ? reps
+    : f === "Sin costo" ? sinCosto : todos;
+
+  const lista = !ver.length
+    ? '<p class="mini">Sin movimientos con costo en este período.</p>'
+    : '<div class="lista">' + ver.map(x =>
+      '<button class="fila" data-costo="' + x.clase + ':' + esc(x.id) + '"><div class="t">' +
+      '<b>' + esc(x.titulo) + '</b>' +
+      '<span>' + (x.clase === "envio" ? "Envío" : "Reparación") + ' · ' + fechaCorta(fechaCosto(x)) +
+        (x.detalle ? " · " + esc(x.detalle) : "") + '</span>' +
+      (x.clase === "envio" && x.equipos
+        ? '<span>' + x.equipos + (x.equipos === 1 ? " equipo" : " equipos") + '</span>' : "") +
+      '</div>' +
+      (x.costo == null
+        ? '<span class="pt pt-rev">sin costo</span>'
+        : '<div style="text-align:right"><b style="color:var(--azul)">' + clp(x.clp) + '</b>' +
+          (x.clase === "rep"
+            ? '<span class="mini" style="display:block">' + uf2(x.costo) + ' UF</span>' : "") +
+          '</div>') +
+      '</button>').join("") + '</div>';
+
+  return chipsPeriodo + rango + chipsTipo + resumen + lista +
+    (ver.length ? '<button class="btn btn-suave btn-w" style="margin-top:12px" ' +
+      'data-accion="csv-costos">Descargar el detalle en CSV</button>' : "");
+}
+
+/* --- corregir el costo de una línea --- */
+function modalCosto(clave){
+  const [clase, id] = String(clave).split(":");
+  const obj = clase === "envio"
+    ? (A.envios || []).find(x => x.id === id)
+    : (A.mantenimientos || []).find(x => x.id === id);
+  if(!obj) return;
+  ctx = { tipo: "costo", clase: clase, id: id };
+  pintarCosto();
+}
+
+function pintarCosto(aviso){
+  const esEnvio = ctx.clase === "envio";
+  const obj = esEnvio
+    ? (A.envios || []).find(x => x.id === ctx.id)
+    : (A.mantenimientos || []).find(x => x.id === ctx.id);
+  if(!obj) return cerrarModal();
+  const uf = A.uf || UF_DEF;
+  const actual = ctx.valor !== undefined ? ctx.valor : (obj.costo == null ? "" : obj.costo);
+  const num = Number(actual);
+
+  abrirModal(
+    (aviso ? '<div class="aviso">' + esc(aviso) + '</div>' : "") +
+    '<div class="fila" style="display:block;background:var(--fondo)"><div class="t">' +
+      '<b style="font-size:15px">' + esc(esEnvio ? (obj.cliente || "Envío") : (obj.serie || "Reparación")) + '</b>' +
+      '<span>' + (esEnvio
+        ? esc([obj.servicio, obj.comuna, obj.ot ? "OT " + obj.ot : ""].filter(Boolean).join(" · "))
+        : esc([obj.codigo, obj.cliente, obj.motivo].filter(Boolean).join(" · "))) + '</span>' +
+      '<span>' + fechaCorta(esEnvio ? obj.fecha : (obj.fechaSalida || obj.fechaIngreso)) + '</span>' +
+    '</div></div>' +
+
+    '<label class="f"><span>' + (esEnvio ? "Costo del envío (CLP)" : "Costo de la reparación (UF)") + '</span>' +
+    '<input class="inp" id="k-valor" type="number" min="0" step="' + (esEnvio ? "1" : "0.01") + '" value="' +
+      esc(actual) + '"></label>' +
+    '<p class="mini" style="margin:0" id="k-nota">' + esc(notaCosto(esEnvio, obj, num)) + '</p>' +
+    '<button class="btn btn-celeste btn-w" data-accion="guardar-costo">Guardar el costo</button>' +
+    '<button class="btn btn-linea btn-w" data-accion="abrir-origen">' +
+      (esEnvio ? "Abrir la ficha del envío" : "Abrir la reparación") + '</button>',
+    esEnvio ? "Costo del envío" : "Costo de la reparación");
+}
+
+/* El pie del campo explica de dónde sale el valor y, en las reparaciones,
+   cuánto es en pesos. Se actualiza solo, sin redibujar la ventana, para no
+   quitarle el foco al campo mientras se escribe. */
+function notaCosto(esEnvio, obj, num){
+  const uf = A.uf || UF_DEF;
+  if(esEnvio)
+    return obj.servicio
+      ? "Lo trajo la cotización de Chilexpress. Si la factura llegó con otro valor, corrígelo aquí."
+      : "Escribe lo que costó despachar estos equipos.";
+  return num
+    ? "Equivale a " + clp(num * uf) + " con la UF de hoy, " + clpUF(uf) + "."
+    : "Se guarda en UF para que no pierda valor con el tiempo.";
+}
+
+function leerCosto(){
+  const c = document.getElementById("k-valor");
+  if(c) ctx.valor = c.value;
+}
+
+function refrescarNotaCosto(){
+  const nota = document.getElementById("k-nota");
+  if(!nota || ctx.tipo !== "costo") return;
+  const esEnvio = ctx.clase === "envio";
+  const obj = esEnvio
+    ? (A.envios || []).find(x => x.id === ctx.id)
+    : (A.mantenimientos || []).find(x => x.id === ctx.id);
+  if(!obj) return;
+  nota.textContent = notaCosto(esEnvio, obj, Number(ctx.valor));
+}
+
+async function guardarCosto(){
+  leerCosto();
+  const esEnvio = ctx.clase === "envio";
+  const obj = esEnvio
+    ? (A.envios || []).find(x => x.id === ctx.id)
+    : (A.mantenimientos || []).find(x => x.id === ctx.id);
+  if(!obj) return cerrarModal();
+  const txt = String(ctx.valor == null ? "" : ctx.valor).trim();
+  if(txt !== "" && !(Number(txt) >= 0)) return pintarCosto("Escribe un número, o déjalo vacío");
+  obj.costo = txt === "" ? null : Number(txt);
+  await persistir(esEnvio ? "envios" : "mantenimientos", obj);
+  registrar("Costo corregido: " + (esEnvio
+    ? "envío a " + (obj.cliente || "cliente") + " · " + clp(obj.costo || 0)
+    : "reparación " + (obj.serie || "") + " · " + (obj.costo == null ? "sin costo" : uf2(obj.costo) + " UF")),
+    esEnvio ? (obj.series || [])[0] || "" : obj.serie || "");
+  cerrarModal(); pintar();
+  avisar("Costo actualizado");
+}
+
+function csvCostos(){
+  const uf = A.uf || UF_DEF;
+  const f = TIPOS_COSTO.indexOf(A.filtroC) >= 0 ? A.filtroC : "Todo";
+  const ver = listaCostos().filter(x =>
+    f === "Envíos" ? x.clase === "envio"
+    : f === "Reparaciones" ? x.clase === "rep"
+    : f === "Sin costo" ? x.costo == null : true);
+  descargarCSV("costos-" + hoy(),
+    ["tipo", "fecha", "detalle", "referencia", "equipos", "costo_uf", "costo_clp"],
+    ver.map(x => [
+      x.clase === "envio" ? "Envío" : "Reparación",
+      fechaCosto(x), x.titulo, x.detalle, x.equipos,
+      x.clase === "rep" && x.costo != null ? x.costo : "",
+      x.costo == null ? "" : Math.round(x.clp),
+    ]));
+}
+
 function pintar(){
   if(!nav().some(n => n[0] === A.vista) && A.vista !== "cotiza") A.vista = "panel";
   const nombreRep = (REPORTES.find(x => x[0] === A.rep.tipo) || ["", ""])[1];
@@ -5769,11 +6018,11 @@ function pintar(){
     : esAdmin() ? TITULOS[A.vista]
     : (A.vista === "stock" ? "Catálogo" : TITULOS[A.vista]);
   document.getElementById("fab").hidden = !esAdmin() ||
-    ["movs","ajustes","cotiza","reportes"].indexOf(A.vista) >= 0;
+    ["movs","ajustes","cotiza","reportes","costos"].indexOf(A.vista) >= 0;
   const v = { stock: vistaStock, equipos: vistaEquipos, proveedores: vistaProveedores, movs: vistaMovs,
     ajustes: vistaAjustes, dispo: vistaDisponibilidad, cuenta: vistaCuenta, cotiza: vistaCotizador,
     reportes: vistaReportes, taller: vistaTaller, tareas: vistaTareas, panel: vistaPanel,
-    envios: vistaEnvios, clientes: vistaClientes, visitas: vistaVisitas }[A.vista];
+    envios: vistaEnvios, clientes: vistaClientes, visitas: vistaVisitas, costos: vistaCostos }[A.vista];
   document.getElementById("vista").innerHTML =
     (!REMOTO && location.protocol.indexOf("http") === 0
       ? '<div class="aviso" style="margin-top:14px;background:var(--ambar-soft);color:var(--ambar-texto)">' +
@@ -7672,7 +7921,7 @@ async function borrarTodo(){
 
 /* ------------------------------------------------------------------ eventos */
 document.addEventListener("click", async ev => {
-  const t = ev.target.closest("[data-nav],[data-cat],[data-bajos],[data-sit],[data-modelo],[data-unidad],[data-proveedor],[data-accion],[data-abrir],[data-cerrar],[data-velo],[data-foto-idx],[data-quitar-foto],[data-factura],[data-quitar-serie],[data-cot],[data-quitar-linea],[data-cotiza],[data-linea],[data-rep],[data-periodo],[data-panel],[data-col],[data-selfila],[data-vaciarmod],[data-seleq],[data-mant],[data-sitm],[data-usuario],[data-tarea],[data-hecha],[data-persona],[data-zproy],[data-ir],[data-pgrupo],[data-pperiodo],[data-envio],[data-cxserv],[data-cliente],[data-climod],[data-coti],[data-visita],[data-visitacli],[data-nota],[data-quitafoto],[data-limpiafirma],[data-quitarserietaller],[data-lote],[data-tallercli]");
+  const t = ev.target.closest("[data-nav],[data-cat],[data-bajos],[data-sit],[data-modelo],[data-unidad],[data-proveedor],[data-accion],[data-abrir],[data-cerrar],[data-velo],[data-foto-idx],[data-quitar-foto],[data-factura],[data-quitar-serie],[data-cot],[data-quitar-linea],[data-cotiza],[data-linea],[data-rep],[data-periodo],[data-panel],[data-col],[data-selfila],[data-vaciarmod],[data-seleq],[data-mant],[data-sitm],[data-usuario],[data-tarea],[data-hecha],[data-persona],[data-zproy],[data-ir],[data-pgrupo],[data-pperiodo],[data-envio],[data-cxserv],[data-cliente],[data-climod],[data-coti],[data-visita],[data-visitacli],[data-nota],[data-quitafoto],[data-limpiafirma],[data-quitarserietaller],[data-lote],[data-tallercli],[data-costo],[data-cper],[data-ctipo]");
   if(!t) return;
   const d = t.dataset;
 
@@ -7737,6 +7986,9 @@ document.addEventListener("click", async ev => {
     c[d.col] = !c[d.col];
     return pintar();
   }
+  if(d.costo) return modalCosto(d.costo);
+  if(d.cper){ A.periodoC = d.cper; return pintar(); }
+  if(d.ctipo){ A.filtroC = d.ctipo; return pintar(); }
   if(d.mant) return modalTaller(d.mant);
   if(d.usuario) return modalUsuario(d.usuario);
   if(d.zproy) return elegirProyectoZoho(d.zproy);
@@ -7766,7 +8018,15 @@ document.addEventListener("click", async ev => {
   if(d.cliente) return fichaCliente(d.cliente);
   if(d.climod) return equiposClienteModelo(d.climod);
   if(d.envio) return fichaEnvio(d.envio);
-  if(d.cxserv){ leerEnvio(); ctx.servicioCodigo = d.cxserv; return pintarEnvio(); }
+  if(d.cxserv){
+    leerEnvio();
+    ctx.servicioCodigo = d.cxserv;
+    /* el precio del servicio elegido pasa al campo de costo, donde se
+       puede corregir si la factura llega con otro valor */
+    const op = (ctx.opciones || []).find(o => o.codigo === d.cxserv);
+    if(op) ctx.costo = op.precio;
+    return pintarEnvio();
+  }
   if(d.tarea) return modalTarea(d.tarea);
   if(d.hecha) return marcarTarea(d.hecha);
   if(d.seleq){ A.selEq[d.seleq] = !A.selEq[d.seleq]; return pintar(); }
@@ -7960,6 +8220,13 @@ document.addEventListener("click", async ev => {
     return probarUF(t);
   }
   if(a === "convertir-costos") return convertirCostosTaller(t);
+  if(a === "guardar-costo") return guardarCosto();
+  if(a === "csv-costos") return csvCostos();
+  if(a === "abrir-origen"){
+    const clase = ctx.clase, id = ctx.id;
+    cerrarModal();
+    return clase === "envio" ? fichaEnvio(id) : modalTaller(id);
+  }
   if(a === "aplicar-conversion") return aplicarConversion(t);
   if(a === "tarifas") return modalTarifas();
   if(a === "guardar-tarifas") return guardarTarifas();
@@ -8168,6 +8435,9 @@ document.addEventListener("change", async ev => {
   if(ev.target.id === "t-orden"){ A.ordenT = ev.target.value; return pintar(); }
   if(ev.target.id === "t-desde"){ A.desdeT = ev.target.value; return pintar(); }
   if(ev.target.id === "t-hasta"){ A.hastaT = ev.target.value; return pintar(); }
+  if(ev.target.id === "k-desde"){ A.desdeC = ev.target.value; return pintar(); }
+  if(ev.target.id === "k-hasta"){ A.hastaC = ev.target.value; return pintar(); }
+  if(ev.target.id === "k-valor" && ctx && ctx.tipo === "costo"){ leerCosto(); return refrescarNotaCosto(); }
   if(ev.target.dataset && ev.target.dataset.rolde) return cambiarRol(ev.target.dataset.rolde, ev.target.value);
   if(ev.target.id && ev.target.id.indexOf("r-") === 0){
     const v = ev.target.value;
@@ -8227,6 +8497,10 @@ document.addEventListener("change", async ev => {
 });
 
 document.getElementById("q").addEventListener("input", e => { A.q = e.target.value.trim(); pintar(); });
+/* La equivalencia en pesos del costo en UF se recalcula mientras se escribe. */
+document.addEventListener("input", e => {
+  if(e.target.id === "k-valor" && ctx && ctx.tipo === "costo"){ leerCosto(); refrescarNotaCosto(); }
+});
 document.getElementById("fab").addEventListener("click", () => {
   if(A.vista === "proveedores") return modalProveedor(null);
   if(A.vista === "visitas") return modalVisita(null);
